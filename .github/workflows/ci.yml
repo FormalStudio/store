@@ -39,8 +39,9 @@ jobs:
   # First and once: two jobs that make the same image give it two contents, and the golden images are of one.
   image:
     name: image ${{ matrix.arch }}
-    # A typed command only runs on the branches dev/ci-run makes, never on one whose cache or image others take.
-    if: ${{ !inputs.run || startsWith(github.ref, 'refs/heads/ci-run/') }}
+    # Every run takes the image by its name, so only what is on main makes one for others. Elsewhere a job whose Dockerfile
+    # has none in the registry builds it for itself.
+    if: ${{ github.ref == 'refs/heads/main' && !inputs.run }}
     strategy:
       fail-fast: false
       matrix:
@@ -48,13 +49,11 @@ jobs:
           - { arch: x86_64, runner: ubuntu-24.04 }
           - { arch: aarch64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
-    # What builds and tests can not write into the registry, only this.
     permissions:
       contents: read
       packages: write
     env:
-      # A command someone typed publishes nothing.
-      STORE_PUBLISH: ${{ !inputs.run && '1' || '' }}
+      STORE_PUBLISH: "1"
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -66,7 +65,8 @@ jobs:
   ci:
     name: ${{ matrix.part }} ${{ matrix.arch }}
     needs: image
-    if: ${{ !inputs.package }}
+    # A typed command only runs on the branches dev/ci-run makes, never on one whose cache others take.
+    if: ${{ !failure() && !cancelled() && !inputs.package && (!inputs.run || startsWith(github.ref, 'refs/heads/ci-run/')) }}
     strategy:
       fail-fast: false
       matrix:
@@ -119,7 +119,7 @@ jobs:
   package:
     name: package ${{ matrix.arch }}
     needs: image
-    if: ${{ inputs.package || github.event_name == 'push' }}
+    if: ${{ !failure() && !cancelled() && (inputs.package || github.event_name == 'push') }}
     strategy:
       fail-fast: false
       matrix:
@@ -150,7 +150,7 @@ jobs:
 
   release:
     needs: [ci, package]
-    if: ${{ !failure() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.ci.result == 'success' && needs.package.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
