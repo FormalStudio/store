@@ -759,6 +759,7 @@ fn listing(hit: Hit, arch: &str) -> Option<Listing> {
             installed: None,
             aur: None,
             verified: false,
+            support: Default::default(),
         }],
         ..App::default()
     };

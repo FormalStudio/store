@@ -69,11 +69,14 @@ for word; do
 done
 for last; do :; done
 case $verb in
+--gl-drivers) echo aurora ;;
+--supported-arches) cat "$M/arches" ;;
 remotes) cat "$M/flatpak-remotes" ;;
 remote-add) printf '%s\tFlathub\t%s\tuser\n' "$3" "${4%flathub.flatpakrepo}" >> "$M/flatpak-remotes" ;;
 remote-ls)
   if [ -e "$M/no-summary-$last" ]; then echo 'error: No summary cached' >&2; exit 1; fi
   case "$*" in
+  *--runtime*) cat "$M/platforms" ;;
   *--updates*)
     while IFS=$tab read -r ref version commit; do
       awk -F '\t' -v ref="$ref" -v remote="$last" -v reach="$reach" -v commit="$commit" -v version="$version" \
@@ -81,10 +84,16 @@ remote-ls)
     done < "$M/remote-$last" ;;
   *) awk -F '\t' '{ print $1 "\t" $2 "\t3.0\302\240MB\t9.0 MB" }' "$M/remote-$last" ;;
   esac ;;
-remote-info) awk -F '\t' -v ref="$last" '$1 == ref { print $3 "0123456789" }' "$M/remote-$3" ;;
+remote-info)
+  case "$*" in
+  *--show-runtime*) cat "$M/runtime" ; exit ;;
+  *--show-metadata*) cat "$M/extensions" ; exit ;;
+  esac
+  awk -F '\t' -v ref="$last" '$1 == ref { print $3 "0123456789" }' "$M/remote-$3" ;;
 list)
   if [ -e "$M/stalls" ]; then sleep 60; fi
   case "$*" in
+  *--arch=x86_64*) cat "$M/installed-platforms"; exit ;;
   *--runtime*)
     if [ -e "$M/no-runtimes" ]; then echo 'error: no runtimes' >&2; exit 1; fi
     if [ -e "$M/hold" ]; then
@@ -299,6 +308,8 @@ impl Machine {
         let programs = [
             ("pacman-conf", PACMAN_CONF),
             ("flatpak", FLATPAK),
+            ("getconf", "cat \"$M/pages\""),
+            ("FEXGetConfig", "test \"$1\" = --current-rootfs && cat \"$M/rootfs\""),
             ("pkexec", PKEXEC),
             ("helper", HELPER),
             ("makepkg", MAKEPKG),
@@ -358,8 +369,18 @@ impl Machine {
     pub fn changes(&self) -> Vec<String> {
         let log = fs::read_to_string(self.path("log")).unwrap().replace(&self.dir.path().display().to_string(), "M");
         fs::write(self.path("log"), "").unwrap();
-        let reads =
-            ["pacman-conf", "flatpak list", "flatpak remote-ls", "flatpak remotes", "flatpak remote-info", "pkexec"];
+        let reads = [
+            "getconf",
+            "FEXGetConfig",
+            "pacman-conf",
+            "flatpak --gl-drivers",
+            "flatpak --supported-arches",
+            "flatpak list",
+            "flatpak remote-ls",
+            "flatpak remotes",
+            "flatpak remote-info",
+            "pkexec",
+        ];
         let asks = ["where", "managed", "review", "result"].map(|verb| format!("spec.star app {verb}"));
         let is_change = |line: &&str| {
             !reads.iter().any(|read| line.starts_with(read))
@@ -675,9 +696,16 @@ fn answer_aur(mut stream: TcpStream, offered: &Offered) -> std::io::Result<()> {
     let path = request.split(' ').nth(1).unwrap_or_default();
     let paint = r#"{"Name":"paint-bin","PackageBase":"paint-bin","Version":"9-1","Description":"Draw","URL":"https://paint.example.org/","NumVotes":7,"Popularity":1.5,"OutOfDate":null,"Maintainer":"someone","LastModified":1797000000,"License":["MIT"],"Depends":["glibc","libpaint>=1"],"MakeDepends":["top"]}"#;
     let lib = r#"{"Name":"libpaint","PackageBase":"libpaint","Version":"9-1","Description":"For Paint","URL":null,"NumVotes":1,"OutOfDate":null,"Maintainer":null,"LastModified":1}"#;
-    let body = if let Some(base) =
-        path.strip_prefix("/cgit/aur.git/snapshot/").and_then(|it| it.strip_suffix(".tar.gz"))
-    {
+    let body = if let Some(base) = path.strip_prefix("/cgit/aur.git/plain/.SRCINFO?h=") {
+        offered
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|it| it.0 == base)
+            .and_then(|it| it.2.iter().find(|(name, _)| name == ".SRCINFO"))
+            .map(|(_, text)| text.as_bytes().to_vec())
+            .unwrap_or_default()
+    } else if let Some(base) = path.strip_prefix("/cgit/aur.git/snapshot/").and_then(|it| it.strip_suffix(".tar.gz")) {
         let files = offered.lock().unwrap().iter().find(|it| it.0 == base).map(|it| it.2.clone());
         let usual = || vec![(".SRCINFO".into(), "pkgbase".into()), ("PKGBUILD".into(), format!("pkgname={base}\n"))];
         let files = files.unwrap_or_else(usual).into_iter();

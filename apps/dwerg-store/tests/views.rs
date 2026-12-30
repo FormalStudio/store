@@ -1378,3 +1378,91 @@ fn a_non_text_input_is_identified_before_approval(cx: &mut TestApp) {
     store.wait(|n| matches!(n, News::Transaction(Event::Ended(Ok(())))));
     assert!(engine.calls.lock().unwrap().contains(&"install spotify".into()));
 }
+
+#[nd::test]
+fn processor_support_follows_the_selected_source(cx: &mut TestApp) {
+    use dwerg_store::Support;
+    let catalog = async_io::block_on(fake::store(Behaviour::default()).load());
+    let mut app = (**catalog.get(&dwerg_store::AppId("org.inkscape.Inkscape".into())).unwrap()).clone();
+    app.offers[0].support = Support::AppleSilicon;
+    app.offers[1].support = Support::X86Only;
+    let catalog = Catalog::new(vec![], vec![dwerg_store::Listing { app, aliases: vec![] }], &[]);
+    let (backend, _) = support::with_spec(Arc::new(catalog), false);
+    let (window, news) = open(cx, backend);
+    let mut store = StoreWindow { cx, window, news };
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    store.click("feature");
+    store.ready();
+    assert!(
+        nd::test::tree(store.cx, store.window.id()).iter().any(|node| node.name == "Runs natively on Apple silicon.")
+    );
+    assert!(store.node("install").enabled);
+    store.emit("source", SelectChanged { index: 1 });
+    assert!(store.text().contains("x86 only. Can’t run on this computer."));
+    assert!(!store.text().contains("Runs natively") && !store.text().contains("Installs a Flatpak"));
+    assert!(!store.node("install").enabled && store.node("source").enabled);
+    store.emit("source", SelectChanged { index: 0 });
+    assert!(store.node("install").enabled);
+}
+
+#[nd::test]
+fn processor_support_shows_the_downloads_before_install(cx: &mut TestApp) {
+    use dwerg_store::{Download, FexPlan, Support};
+    let catalog = async_io::block_on(fake::store(Behaviour::default()).load());
+    let mut app = (**catalog.get(&dwerg_store::AppId("org.inkscape.Inkscape".into())).unwrap()).clone();
+    app.offers[1].support = Support::Fex(Box::new(FexPlan {
+        graphics: Some(Download { name: "graphics-provider".into(), size: Some(37_420_000) }),
+        runtime: Some(Download { name: "org.freedesktop.Platform/x86_64/25.08".into(), size: Some(260_300_000) }),
+        ..FexPlan::default()
+    }));
+    let catalog = Catalog::new(vec![], vec![dwerg_store::Listing { app, aliases: vec![] }], &[]);
+    let (backend, _) = support::with_spec(Arc::new(catalog), false);
+    let (window, news) = open(cx, backend);
+    let mut store = StoreWindow { cx, window, news };
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    store.click("feature");
+    store.ready();
+    assert!(!store.text().contains("graphics-provider"));
+    store.emit("source", SelectChanged { index: 1 });
+    for line in [
+        "x86 only. Runs through FEX.",
+        "graphics-provider (37.4 MB)",
+        "org.freedesktop.Platform/x86_64/25.08 (260.3 MB)",
+        "Installs a Flatpak",
+    ] {
+        assert!(store.text().contains(line), "{}", store.text());
+    }
+    assert!(store.node("install").enabled);
+}
+
+#[nd::test]
+fn processor_support_excludes_incompatible_updates(cx: &mut TestApp) {
+    use dwerg_store::{Listing, SourceId, Support};
+    let mut machine = support::packages(3);
+    machine[0].id.source = SourceId::Flatpak("flathub".into());
+    machine[0].id.reference = "app/libexample00/x86_64/stable".into();
+    machine[1].id.source = SourceId::Aur;
+    let catalog = Catalog::new(vec![], vec![], &machine);
+    let entries = catalog
+        .apps()
+        .iter()
+        .map(|app| {
+            let mut app = (**app).clone();
+            if app.offers[0].id == machine[0].id {
+                app.offers[0].support = Support::MissingFex;
+            }
+            Listing { app, aliases: vec![] }
+        })
+        .collect();
+    let (backend, spec) = support::recorded(Arc::new(Catalog::new(vec![], entries, &machine)));
+    let (window, news) = open(cx, backend);
+    let mut store = StoreWindow { cx, window, news };
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    store.emit("pages", SelectChanged { index: 2 });
+    store.ready();
+    assert!(store.text().contains("x86 only. FEX isn’t set up on this computer."));
+    assert!(store.text().contains("Update others"));
+    store.click("update-all");
+    store.finished();
+    assert_eq!(*spec.calls.lock().unwrap(), ["update libexample01", "update libexample02"]);
+}

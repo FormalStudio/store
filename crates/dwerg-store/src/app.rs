@@ -87,6 +87,15 @@ impl OfferId {
         }
     }
 
+    pub(crate) fn flatpak_branch(&self) -> Option<(&str, &str)> {
+        let SourceId::Flatpak(_) = &self.source else { return None };
+        let mut parts = self.reference.split('/');
+        if parts.next()? != "app" {
+            return None;
+        }
+        Some((parts.next()?, parts.nth(1)?))
+    }
+
     /// Whether both are the same software, for whomever it is installed.
     pub(crate) fn is_same(&self, other: &Self) -> bool {
         let is_source = match (&self.source, &other.source) {
@@ -116,6 +125,8 @@ pub struct SourceInfo {
 /// An app as one source has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offer {
+    /// What this build needs on this machine.
+    pub support: crate::Support,
     /// What to install.
     pub id: OfferId,
     /// The name of its source.
@@ -174,6 +185,8 @@ pub enum Reach {
 /// What tells whether a package of the AUR can be trusted.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AurFacts {
+    /// The recipe name, shared by all packages of a split build.
+    pub base: String,
     /// How many users voted for it.
     pub votes: u32,
     /// Who looks after it. Nobody does if there is none.

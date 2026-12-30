@@ -13,7 +13,7 @@ use blocking::unblock;
 use crate::{
     App, AppId, Catalog, Change, Engine, EngineKind, Environment, Error, Icon, Installed, Inventory, Job, Listing,
     Offer, OfferId, OnMachine, Outcome, Preferences, Reach, Record, Release, Removal, Scope, Source, SourceId,
-    SourceInfo, StoreEngine, StoreList, Transaction,
+    SourceInfo, StoreEngine, StoreList, Support, Transaction,
     engine::{
         Unavailable,
         direct::Direct,
@@ -133,12 +133,13 @@ impl Store {
     pub fn of(environment: Environment, preferences: Preferences) -> Self {
         let environment = Arc::new(environment);
         let alpm = Arc::new(Alpm::new(environment.clone()));
-        let aur = Arc::new(Aur::new(environment.clone(), alpm.clone()));
+        let hardware = Arc::new(crate::processor::Hardware::new(environment.clone()));
+        let aur = Arc::new(Aur::new(hardware.clone(), alpm.clone()));
         let mut sources: Vec<Box<dyn Source>> = Vec::new();
         if environment.has_pacman() {
-            sources.push(Box::new(Distro::new(environment.clone(), alpm.clone())));
+            sources.push(Box::new(Distro::new(hardware.clone(), alpm.clone())));
         }
-        sources.push(Box::new(Flatpak::new(environment.clone())));
+        sources.push(Box::new(Flatpak::new(hardware, alpm.clone())));
         if environment.has_pacman() {
             sources.push(Box::new(aur.clone()));
         }
@@ -357,13 +358,53 @@ impl Store {
         (self.0.make_spec)(&self.preferences()).map_err(|(NoSpec::None(error) | NoSpec::Broken(error))| error)
     }
 
+    /// Checks recipe and runtime requirements only for the selected app.
+    pub fn support(&self, offer: &Offer) -> Support {
+        let reach = if self.engine() == EngineKind::FormalSpec { Reach::Machine } else { offer.id.source.reach() };
+        self.0
+            .sources
+            .iter()
+            .find(|source| source.has(&offer.id.source))
+            .map_or_else(|| offer.support.clone(), |source| source.support(offer, reach))
+    }
+
     /// Installs an app.
     pub fn install(&self, offer: &Offer) -> Transaction {
         let offer = offer.clone();
-        self.run(Goal::There, vec![offer.id.clone()], move |engine, job, machine, _| {
+        let store = self.clone();
+        let mut ids = vec![offer.id.clone()];
+        let graphics = offer.support.graphics_package();
+        ids.extend(graphics.iter().cloned());
+        self.run(Goal::There, ids, move |engine, job, machine, _| {
+            if offer.support.incompatible() {
+                return Err(Error::Unsupported("This build can’t run on this computer.".into()));
+            }
             engine.refusal(&offer.id).map_or(Ok(()), Err)?;
             if offer.installed.is_none() && is_done_already(engine, machine, &offer)? {
                 return Ok(());
+            }
+            if matches!(offer.id.source, SourceId::Flatpak(_)) {
+                let current = store.support(&offer);
+                if current != offer.support
+                    && (current.incompatible()
+                        || matches!(current, Support::Fex(_))
+                        || matches!(offer.support, Support::Fex(_)))
+                {
+                    return Err(Error::Stale);
+                }
+            }
+            if let Some(id) = graphics {
+                let catalog = store.catalog();
+                let (_, provider) = catalog.with_offer(&id).ok_or(Error::Stale)?;
+                engine.scope(&id)?;
+                engine.install(job, provider)?;
+                job.changed();
+                job.check()?;
+                if job.has_reached() != Outcome::Recorded
+                    && !matches!(store.support(&offer), Support::Fex(ready) if ready.graphics.is_none())
+                {
+                    return Err(Error::Unsupported("The x86 graphics extension is still missing.".into()));
+                }
             }
             engine.install(job, &offer)
         })

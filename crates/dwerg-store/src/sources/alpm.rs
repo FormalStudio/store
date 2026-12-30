@@ -27,6 +27,10 @@ const LIMITS: Limits = Limits { bytes: 1 << 30, entries: 500_000, entry: 4 << 20
 /// A package, in a repository or on the machine.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Package {
+    /// The architecture pacman accepts, or `any`.
+    pub architecture: String,
+    /// Runtime dependencies, including version constraints.
+    pub depends: Vec<String>,
     /// Its name.
     pub name: String,
     /// Its version, with the epoch and the release: `1:2.0-3`.
@@ -315,12 +319,14 @@ fn package(text: &str) -> Package {
         match key {
             "NAME" => package.name = one(),
             "VERSION" => package.version = one(),
+            "ARCH" => package.architecture = one(),
             "DESC" => package.description = one(),
             "URL" => package.url = one(),
             "CSIZE" => package.download_size = one().parse().ok(),
             "ISIZE" | "SIZE" => package.installed_size = one().parse().ok(),
             "REASON" => package.needed = one() == "1",
             "LICENSE" => package.licenses = values.collect(),
+            "DEPENDS" => package.depends = values.collect(),
             "PROVIDES" => package.provides = values.collect(),
             _ => values.for_each(drop),
         }

@@ -1948,6 +1948,7 @@ impl Source for Slow {
             installed_size: None,
             installed: None,
             verified: false,
+            support: Default::default(),
             aur: None,
         };
         let app = App { id: AppId("notes".into()), name: "Notes".into(), offers: vec![offer], ..App::default() };
@@ -2300,4 +2301,236 @@ fn what_is_no_commit_is_not_taken_back() {
         }
         assert_eq!(machine.changes().is_empty(), !is_one, "{commit}");
     }
+}
+
+#[test]
+fn processor_support_uses_the_package_and_the_remote_branch() {
+    use dwerg_store::Support;
+    let machine = Machine::new();
+    machine.write("root/proc/device-tree/compatible", b"vendor,board\0apple,arm-platform\0");
+    let desc = "%NAME%\nexample\n\n%VERSION%\n1-1\n\n%ARCH%\nany\n\n";
+    machine.write("root/var/lib/pacman/sync/core.db", &gzip(&machine::archive(&[("example-1-1/desc", desc)])));
+    machine.write("remote-flathub", b"app/org.example.Notes/aarch64/stable\t2.1\tn\napp/org.example.Notes/x86_64/stable\t2.2\tm\napp/org.example.Paint/x86_64/stable\t1.0\tp\n");
+    let store = Store::of(Environment { arch: "aarch64".into(), ..machine.environment() }, Preferences::default());
+    let catalog = block_on(store.load());
+    assert_eq!(offer(&store, &distro("example")).support, Support::AppleSilicon);
+    assert_eq!(offer(&store, &distro("btop")).support, Support::Unknown);
+    let notes = catalog.get(&AppId("org.example.Notes".into())).unwrap();
+    let flatpaks: Vec<_> = notes.offers.iter().filter(|o| matches!(o.id.source, SourceId::Flatpak(_))).collect();
+    assert_eq!(flatpaks.len(), 1);
+    assert_eq!(flatpaks[0].support, Support::AppleSilicon);
+    assert_eq!(flatpaks[0].id.reference, "app/org.example.Notes/aarch64/stable");
+    let paint = offer(&store, &flathub("org.example.Paint"));
+    assert_eq!(paint.support, Support::MissingFex);
+    assert!(finish(&store.install(&paint), true).result.is_err());
+    assert!(machine.changes().is_empty());
+}
+
+fn fex_machine() -> Machine {
+    use std::os::unix::fs::PermissionsExt;
+    let machine = Machine::new();
+    let executable = |path: &str, body: &[u8]| {
+        machine.write(path, body);
+        fs::set_permissions(machine.path(path), fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    machine.write("root/proc/sys/fs/binfmt_misc/status", b"enabled\n");
+    machine.write("root/proc/sys/fs/binfmt_misc/FEX-x86_64", b"enabled\ninterpreter /usr/lib/x86_64-linux-gnu/GL/aurora/fex/FEX\nflags: POCF\noffset 0\nmagic 7f454c4602010100000000000000000002003e00\n");
+    machine.write("root/proc/device-tree/compatible", b"apple,arm-platform\0");
+    for file in ["FEX", "FEXServer", "ld-linux-aarch64.so.1", "libc.so.6", "GuestThunks/libVDSO-guest.so"] {
+        executable(&format!("root/usr/lib/x86_64-linux-gnu/GL/aurora/fex/{file}"), b"");
+    }
+    machine.write("rootfs", b"/guest\n");
+    machine.write("pages", b"16384\n");
+    executable("root/guest/usr/lib/ld-linux-x86-64.so.2", b"");
+    machine.write("root/proc/cmdline", b"user4k=on");
+    machine.write("runtime", b"org.freedesktop.Platform/x86_64/25.08\n");
+    machine.write("platforms", b"runtime/org.freedesktop.Platform/x86_64/25.08\t260.3 MB\n");
+    machine.write("extensions", b"[Extension org.freedesktop.Platform.GL]\nversions = 25.08;25.08-extra;1.4\n");
+    machine.write("installed-platforms", b"org.freedesktop.Platform.GL.aurora/aarch64/25.08\tsystem\n");
+    machine
+}
+
+fn arm_store(machine: &Machine, formal: bool) -> Store {
+    let spec = formal.then(|| machine.path("spec/spec.star"));
+    Store::of(Environment { arch: "aarch64".into(), spec, ..machine.environment() }, Preferences::default())
+}
+
+#[test]
+fn processor_support_checks_the_interpreter_once_and_the_aur_per_recipe() {
+    use dwerg_store::Support;
+    let machine = fex_machine();
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let id = flathub("org.example.Paint");
+    assert_eq!(store.support(&offer(&store, &id)), Support::MissingGraphics);
+    machine.write("root/proc/sys/fs/binfmt_misc/status", b"disabled\n");
+    block_on(store.load());
+    assert_eq!(store.support(&offer(&store, &id)), Support::MissingGraphics);
+    for (path, value, expected) in [
+        ("root/proc/sys/fs/binfmt_misc/status", "disabled", Support::MissingFex),
+        ("root/proc/cmdline", "user4k=off", Support::MissingPages),
+        ("rootfs", "/gone", Support::MissingRoot),
+    ] {
+        let machine = fex_machine();
+        machine.write(path, value.as_bytes());
+        let other = arm_store(&machine, false);
+        block_on(other.load());
+        assert_eq!(offer(&other, &id).support, expected);
+    }
+    let paint = found(&store, "paint", &aur("paint-bin"));
+    assert_eq!(store.support(&paint), Support::Unknown);
+    for (arch, expected) in
+        [("x86_64", Support::X86Only), ("any", Support::AppleSilicon), ("aarch64", Support::AppleSilicon)]
+    {
+        let recipe = format!("pkgbase = paint-bin\n arch = {arch}\npkgname = paint-bin\n");
+        *machine.offered.lock().unwrap() = vec![("paint-bin".into(), String::new(), vec![(".SRCINFO".into(), recipe)])];
+        assert_eq!(store.support(&paint), expected);
+    }
+}
+
+#[test]
+fn processor_support_plans_only_the_missing_downloads() {
+    use dwerg_store::Support;
+    let machine = fex_machine();
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let paint = offer(&store, &flathub("org.example.Paint"));
+    machine.write("installed-platforms", b"org.freedesktop.Platform.GL.aurora/x86_64/25.08\tsystem\n");
+    let Support::Fex(plan) = store.support(&paint) else { unreachable!() };
+    assert_eq!(plan.runtime.as_ref().unwrap().size, Some(260_300_000));
+    assert!(plan.graphics.is_none());
+    machine.write(
+        "installed-platforms",
+        b"org.freedesktop.Platform.GL.aurora/x86_64/25.08\tsystem\norg.freedesktop.Platform/x86_64/25.08\tsystem\n",
+    );
+    let Support::Fex(plan) = store.support(&paint) else { unreachable!() };
+    assert!(plan.runtime.is_none() && plan.graphics.is_none());
+    machine.write("extensions", b"[Extension org.freedesktop.Platform.GL]\nversions = 23.08;1.4\n");
+    assert_eq!(store.support(&paint), Support::MissingGraphics);
+    machine.write("runtime", b"");
+    assert_eq!(store.support(&paint), Support::MissingRuntime);
+}
+
+#[test]
+fn processor_support_installs_graphics_first_with_the_selected_engine() {
+    use dwerg_store::Support;
+    for formal in [false, true] {
+        let machine = fex_machine();
+        let package = "%NAME%\ngraphics-provider\n\n%VERSION%\n9-1\n\n%ARCH%\nany\n\n%CSIZE%\n37420000\n\n%PROVIDES%\naurora-flatpak-gl-x86_64\n\n";
+        machine.write(
+            "root/var/lib/pacman/sync/core.db",
+            &gzip(&machine::archive(&[("graphics-provider-9-1/desc", package)])),
+        );
+        let store = arm_store(&machine, formal);
+        block_on(store.load());
+        let mut paint = offer(&store, &flathub("org.example.Paint"));
+        paint.support = store.support(&paint);
+        let Support::Fex(plan) = &paint.support else { unreachable!("{:?}", paint.support) };
+        let graphics = plan.graphics.as_ref().unwrap();
+        assert_eq!((graphics.name.as_str(), graphics.size), ("graphics-provider", Some(37_420_000)));
+        assert_eq!(plan.runtime.as_ref().unwrap().size, Some(260_300_000));
+        let installed =
+            r#"printf 'org.freedesktop.Platform.GL.aurora/x86_64/25.08\tsystem\n' > "$M/installed-platforms""#;
+        let server = if formal {
+            machine.fspec_does(installed);
+            Some(machine.streams(vec![vec![ended("succeeded", "applied")]; 2]))
+        } else {
+            machine.write("after", installed.as_bytes());
+            None
+        };
+        assert_eq!(finish(&store.install(&paint), true).result, Ok(()));
+        if let Some(server) = server {
+            server.join().unwrap();
+            assert_eq!(
+                machine.changes(),
+                [
+                    "fspec --spec M/spec/spec.star app install pacman:graphics-provider --detach",
+                    "fspec --spec M/spec/spec.star app install flatpak:org.example.Paint/x86_64/stable --detach",
+                ]
+            );
+        } else {
+            assert_eq!(
+                machine.changes(),
+                [
+                    "helper install graphics-provider",
+                    "flatpak install -y --system flathub app/org.example.Paint/x86_64/stable"
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn processor_support_requires_the_aurora_bundle_or_explicit_flatpak_support() {
+    use dwerg_store::Support;
+    let machine = fex_machine();
+    let bundle = "root/usr/lib/x86_64-linux-gnu/GL/aurora/fex";
+    let id = flathub("org.example.Paint");
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let paint = offer(&store, &id);
+    fs::set_permissions(
+        machine.path(&format!("{bundle}/FEXServer")),
+        std::os::unix::fs::PermissionsExt::from_mode(0o644),
+    )
+    .unwrap();
+    assert_eq!(arm_store(&machine, false).support(&paint), Support::MissingFex);
+    let registration = "root/proc/sys/fs/binfmt_misc/FEX-x86_64";
+    let original = fs::read_to_string(machine.path(registration)).unwrap();
+    for path in ["/usr/bin/FEX", "/opt/other/FEX"] {
+        fs::create_dir_all(machine.path(&format!("root{path}")).parent().unwrap()).unwrap();
+        fs::copy(machine.path(&format!("{bundle}/FEX")), machine.path(&format!("root{path}"))).unwrap();
+        machine.write(registration, original.replace(&bundle[4..], path.trim_end_matches("/FEX")).as_bytes());
+        machine.write("pages", b"4096");
+        machine.write("arches", b"aarch64\narm\n");
+        assert_eq!(arm_store(&machine, false).support(&paint), Support::MissingGraphics);
+        machine.write("arches", b"aarch64\nx86_64\n");
+        let fact = arm_store(&machine, false).support(&paint);
+        assert_eq!(matches!(fact, Support::Fex(_)), path == "/usr/bin/FEX");
+    }
+}
+
+#[test]
+fn processor_support_stops_if_the_extension_did_not_appear() {
+    let machine = fex_machine();
+    machine.has("fex-emu", "2610.r202612240314.aa9bc3c5009-1");
+    machine.has("aurora-userpages", "7.4.0.aurora26-1");
+    machine.has("aurora-flatpak-gl", "1:27.0.0_devel.202612232225.6e98bc6c876-1");
+    let package = "%NAME%\naurora-flatpak-gl-x86_64\n\n%VERSION%\n9-1\n\n%ARCH%\nany\n\n%CSIZE%\n37416199\n\n%DEPENDS%\nfex-emu>=2610.r202612142217.5c4878c2822-2\naurora-flatpak-gl>=1:27.0.0_devel.202612160211.76276c815f2-1\naurora-userpages\n\n";
+    machine.write(
+        "root/var/lib/pacman/sync/core.db",
+        &gzip(&machine::archive(&[("aurora-flatpak-gl-x86_64-9-1/desc", package)])),
+    );
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let mut paint = offer(&store, &flathub("org.example.Paint"));
+    paint.support = store.support(&paint);
+    let dwerg_store::Support::Fex(plan) = &paint.support else { unreachable!("{:?}", paint.support) };
+    assert!(plan.dependencies.is_empty());
+    assert_eq!(plan.graphics.as_ref().unwrap().size, Some(37_416_199));
+    machine.write("platforms", b"runtime/org.freedesktop.Platform/x86_64/25.08\t280.3 MB\n");
+    assert_eq!(finish(&store.install(&paint), true).result, Err(Error::Stale));
+    assert!(machine.changes().is_empty());
+    machine.write("platforms", b"runtime/org.freedesktop.Platform/x86_64/25.08\t260.3 MB\n");
+    assert!(finish(&store.install(&paint), true).result.is_err());
+    assert_eq!(machine.changes(), ["helper install aurora-flatpak-gl-x86_64"]);
+}
+
+#[test]
+fn processor_support_uses_the_remote_build_when_formalspec_found_just_the_app_id() {
+    let machine = Machine::new();
+    let hit = r#"{"id":"flatpak:org.example.Paint","name":"Paint","source":"flatpak","version":"1.0","icon":null,"description":"Draw","installed":false,"installable":true}"#;
+    machine.write("spec-finds", hit.as_bytes());
+    let store = arm_store(&machine, true);
+    block_on(store.load());
+    let (apps, failed) = block_on(store.search("paint"));
+    assert_eq!(failed, []);
+    let offers = apps
+        .iter()
+        .flat_map(|app| &app.offers)
+        .filter(|o| matches!(o.id.source, SourceId::Flatpak(_)))
+        .collect::<Vec<_>>();
+    assert_eq!(offers.len(), 1);
+    assert_eq!(offers[0].id.reference, PAINT);
+    assert_eq!(store.support(offers[0]), dwerg_store::Support::MissingFex);
 }

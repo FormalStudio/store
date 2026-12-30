@@ -1,4 +1,6 @@
-use dwerg_store::{App as Entry, EngineKind, Error, Offer, OfferId, Reach, Removal, SourceId, StoreList, Update};
+use dwerg_store::{
+    App as Entry, EngineKind, Error, Offer, OfferId, Reach, Removal, SourceId, StoreList, Support, Update,
+};
 use nd::prelude::*;
 
 use crate::{Change, View, layout::*, transaction::Notice};
@@ -28,6 +30,25 @@ fn source(offer: &Offer) -> String {
         name.push_str(&format!("  ·  {version}"));
     }
     name
+}
+
+pub(crate) fn processor_text(support: &Support, source: &SourceId) -> Option<&'static str> {
+    Some(match support {
+        Support::Native => return None,
+        Support::Arm => "Runs natively on ARM.",
+        Support::AppleSilicon => "Runs natively on Apple silicon.",
+        Support::Fex(_) => "x86 only. Runs through FEX.",
+        Support::MissingFex => "x86 only. FEX isn’t set up on this computer.",
+        Support::MissingRoot => "x86 only. FEX needs an x86 system image.",
+        Support::MissingGraphics => "x86 only. The Flatpak graphics extension for FEX is missing.",
+        Support::MissingRuntime => "x86 only. The required Flatpak runtime is unavailable.",
+        Support::MissingPages => "x86 only. FEX needs 4 KB memory pages.",
+        Support::X86Only if *source == SourceId::Aur => "x86 only. Can’t build on this computer.",
+        Support::X86Only => "x86 only. Can’t run on this computer.",
+        Support::ArmOnly => "ARM only. Can’t run on this computer.",
+        Support::Unsupported => "Can’t run on this computer.",
+        Support::Unknown => "Processor support unknown.",
+    })
 }
 
 fn facts(app: &Entry, offer: &Offer, cx: &App) -> Div {
@@ -120,11 +141,13 @@ impl View {
         }
         let busy = self.running.is_some() || self.loading || self.checking_removal || self.settings.saving;
         let name = app.name.clone();
-        let target = offer.clone();
+        let mut target = offer.clone();
+        let support = self.support.get(&offer.id).unwrap_or(&offer.support);
+        target.support = support.clone();
         if offer.installed.is_none() && self.recorded.contains(&offer.id) {
             line = line.child(self.refresh_button(cx));
         } else if offer.installed.is_none() {
-            let busy = busy || self.checking || !self.scopes.contains_key(&offer.id);
+            let busy = busy || self.checking || support.incompatible() || !self.scopes.contains_key(&offer.id);
             let caption = if offer.id.source == SourceId::Aur { "Review PKGBUILD" } else { "Install" };
             line = line.child(button("install", caption).accent().tab_stop(!busy).disabled(busy).on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -151,7 +174,38 @@ impl View {
                 );
             }
         }
-        let actions = v_flex().gap(px(10.)).child(line).child(note(self.plan(offer), cx));
+        let mut actions = v_flex().gap(px(10.)).child(line);
+        let missing = support.graphics_package().filter(|_| self.refused.contains_key(&offer.id));
+        let status = if missing.is_some() { &Support::MissingGraphics } else { support };
+        if let Some(message) = processor_text(status, &offer.id.source)
+            && !(self.checking && matches!(support, Support::Unknown | Support::Fex(_)))
+        {
+            actions = actions.child(note(message, cx));
+        }
+        if let Some(id) = missing
+            && let Some((entry, _)) = self.catalog.with_offer(&id)
+        {
+            let page = crate::Page::App(entry.id.clone());
+            actions = actions.child(h_flex().child(button("view-graphics", format!("View {}", id.name())).on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.show(page.clone(), cx);
+                    this.source = Some(id.clone());
+                }),
+            )));
+        }
+        if !support.incompatible() || offer.installed.is_some() {
+            actions = actions.child(note(self.plan(offer), cx));
+        }
+        if let Support::Fex(plan) = support
+            && self.scopes.contains_key(&offer.id)
+        {
+            let packages = plan.graphics.iter().chain(&plan.dependencies).map(|item| ("Graphics for everyone", item));
+            let runtimes = plan.runtime.iter().map(|item| ("Flatpak runtime", item));
+            for (label, item) in packages.chain(runtimes) {
+                let size = item.size.map_or_else(String::new, |bytes| format!(" ({})", size_of(bytes)));
+                actions = actions.child(note(format!("{label} · {}{size}", item.name), cx));
+            }
+        }
         if matches!(self.refused.get(&offer.id), Some(Error::Spec(_) | Error::Failed { .. } | Error::TimedOut(_))) {
             actions.child(h_flex().child(self.refresh_button(cx)))
         } else {
@@ -379,6 +433,12 @@ impl View {
             .gap(px(6.))
             .child(identity(app, false, cx))
             .child(div().pl(px(58.)).child(note(version, cx)));
+        if !self.refused.contains_key(&update.offer)
+            && let Some(fact @ Support::Fex(_)) = self.support.get(&update.offer)
+            && let Some(message) = processor_text(fact, &update.offer.source)
+        {
+            info = info.child(div().pl(px(58.)).child(note(message, cx)));
+        }
         let mut action = None;
         if !update.together {
             if let Some(error) = self.refused.get(&update.offer) {
