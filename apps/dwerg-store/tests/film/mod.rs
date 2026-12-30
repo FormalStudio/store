@@ -1,6 +1,8 @@
 //! Run with STORE_SHOTS set to the destination for a light and dark print of every page.
 #![allow(clippy::unwrap_used, reason = "a missing view, renderer or picture fails the test")]
 
+#[path = "../support/pictures.rs"]
+mod pictures;
 mod presses;
 #[path = "../support/mod.rs"]
 mod support;
@@ -11,10 +13,11 @@ use gpui::HeadlessAppContext;
 use gpui_platform::{current_headless_renderer, current_platform};
 use nd_backend_gpui::{GpuiBackend, GpuiChrome, GpuiHost};
 use nd_theme::{OsTheme, Scheme};
+use pictures::Pictures;
 use std::path::Path;
 
 // The fake's pictures live on example.org. Exercise the real decoder without a network.
-fn local_pictures(catalog: &Catalog, preview: &Path) -> Arc<Catalog> {
+fn local_pictures(catalog: &Catalog, pictures: &Pictures, preview: &Path) -> Arc<Catalog> {
     let mut machine = support::packages(5);
     for package in &mut machine {
         package.installed.update = false;
@@ -76,7 +79,7 @@ fn local_pictures(catalog: &Catalog, preview: &Path) -> Arc<Catalog> {
             } else {
                 (Path::new("tests/pictures").join(format!("{scene}.webp")), (384, 240))
             };
-            picture.url = path.canonicalize().unwrap().to_string_lossy().into_owned();
+            picture.url = pictures.show(&path);
             (picture.width, picture.height) = size;
         }
     }
@@ -134,7 +137,7 @@ fn desktop(narrow: bool, wide: bool) -> (HeadlessAppContext, GpuiHost, WindowHan
     (cx, host, window, news)
 }
 
-fn game() -> Entry {
+fn game(pictures: &Pictures) -> Entry {
     use dwerg_store::{Image, Kind, Link, Release, Screenshot, SourceId};
     let files = Path::new("tests/pictures/0ad").canonicalize().unwrap();
     let captions = [
@@ -148,11 +151,7 @@ fn game() -> Entry {
         .enumerate()
         .map(|(i, caption)| Screenshot {
             caption: Some((*caption).into()),
-            images: vec![Image {
-                url: files.join(format!("{}.png", i + 1)).to_string_lossy().into_owned(),
-                width: 1248,
-                height: 702,
-            }],
+            images: vec![Image { url: pictures.show(&files.join(format!("{}.png", i + 1))), width: 1248, height: 702 }],
         })
         .collect();
     let id = AppId("com.play0ad.zeroad".into());
@@ -174,7 +173,7 @@ fn game() -> Entry {
     };
     Entry {
         id, kind: Kind::Desktop, name: "0 A.D.".into(), summary: "Real-time strategy game".into(),
-        developer: Some("Wildfire Games".into()), icon: Some(Artwork::File(files.join("icon.png"))),
+        developer: Some("Wildfire Games".into()), icon: Some(Artwork::Web(pictures.show(&files.join("icon.png")))),
         description: vec![Block::Paragraph("Lead one of fifteen ancient civilizations through war and trade. Build a settlement, gather resources and train an army to defend it.".into()),
             Block::Paragraph("Each civilization has its own architecture, military units and technologies, from the Roman Republic to the Maurya Empire.".into())],
         screenshots, categories: vec!["Game".into(), "StrategyGame".into()], license: Some("GPL-2.0+ and CC-BY-SA".into()),
@@ -189,10 +188,10 @@ fn game() -> Entry {
     }
 }
 
-fn render(out: &Path, narrow: bool, wide: bool, preview: &Path) {
+fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, preview: &Path) {
     let (mut cx, host, window, news) = desktop(narrow, wide);
     let News::Loaded(initial) = news.recv_blocking().unwrap() else { unreachable!() };
-    let catalog = local_pictures(&initial, preview);
+    let catalog = local_pictures(&initial, pictures, preview);
     let direct = dwerg_store::fake::store(Default::default());
     let (spec, engine) = support::recorded(catalog.clone());
     *engine.entry.lock().unwrap() = Some(dwerg_store::SpecEntry {
@@ -465,7 +464,7 @@ fn render(out: &Path, narrow: bool, wide: bool, preview: &Path) {
         }
     };
     print("game", &|v, cx| {
-        let game = game();
+        let game = game(pictures);
         let id = game.id.clone();
         let offer = game.offers[0].id.clone();
         v.catalog = Arc::new(Catalog::new(vec![], vec![Listing { app: game, aliases: vec![] }], &[]));
@@ -757,9 +756,11 @@ fn pictures() {
     // llvmpipe rounds differently at different vector widths. Cargo can run other
     // tests on sibling threads, so set the environment only on the rendering process.
     if std::env::var("LP_NATIVE_VECTOR_WIDTH").as_deref() != Ok("128") {
+        let data = tempfile::tempdir().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "film::pictures", "--nocapture"])
             .env("LP_NATIVE_VECTOR_WIDTH", "128")
+            .env("ND_APP_DATA_DIR", data.path())
             .status()
             .unwrap();
         assert!(status.success(), "store picture process exited with {status}");
@@ -774,9 +775,10 @@ fn pictures() {
     let fixtures = tempfile::tempdir().unwrap();
     let preview = fixtures.path().join("caldera-light.png");
     ::image::open("tests/pictures/caldera-light.webp").unwrap().thumbnail_exact(1024, 640).save(&preview).unwrap();
-    render(photos.path(), false, false, &preview);
-    render(photos.path(), true, false, &preview);
-    render(photos.path(), false, true, &preview);
+    let pictures = Pictures::serve();
+    render(photos.path(), false, false, &pictures, &preview);
+    render(photos.path(), true, false, &pictures, &preview);
+    render(photos.path(), false, true, &pictures, &preview);
 
     let files = std::fs::read_dir(photos.path()).unwrap().map(|f| f.unwrap().path()).collect::<Vec<_>>();
     let selected = std::env::var("STORE_SHOTS_ONLY").ok();

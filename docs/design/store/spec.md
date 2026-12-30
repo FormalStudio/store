@@ -89,11 +89,15 @@ Native controls use the desktop motion setting. Pictures stay still even with mo
   shown. A new question replaces the entire list and starts again at the top with Cancel
   focused, even when only the package hash changed.
 * **Answering a transaction question.** Focus Cancel each time. It works immediately.
-  Keep Build and install or Install disabled for the first 500 ms after the question
-  appears. Use the usual disabled button style without a countdown. Reduced motion keeps
-  the same delay with no animation. Neither button accepts a press that began on another
-  question. A press begun while approval is disabled cannot approve on release. Ignore
-  key repeats, including Enter, Space and Escape. Require a fresh press for each answer.
+  Keep Build and install or Install disabled until the question has been visible in
+  the active window for 500 ms. Start when the first frame showing the question reaches
+  the screen. If the window loses focus or becomes hidden, disable approval and discard
+  unfinished presses. Start the full delay again when the question returns to view in
+  the active window. Use the usual disabled style without a countdown. Reduced motion
+  keeps the same delay with no animation.
+  Approve on release only if the mouse button, finger or key went down after the delay
+  on this question. Neither button accepts a press that began on another question.
+  Ignore key repeats, including Enter, Space and Escape.
   The interval follows desktop Firefox’s [extension installation prompt][extension-prompt],
   which uses the [notification delay][notification-delay] of [500 ms][notification-pref].
 * **Installed.** Start with desktop apps. The Other packages filter shows the remaining

@@ -75,20 +75,11 @@ pub(crate) fn complete(question: &Question) -> bool {
     }
 }
 
-pub(crate) fn old_spec(error: &Error) -> bool {
-    let said = match error {
-        Error::Spec(why) => why,
-        Error::Failed { program, said } if program == "fspec" => said,
-        _ => return false,
-    };
-    said.contains("unrecognized subcommand 'where'") || said.contains("unrecognized subcommand `where`")
-}
-
 pub(crate) fn reason(error: &Error) -> String {
-    if old_spec(error) {
-        return "FormalSpec on this machine is too old for the Store, so update FormalSpec and check again.".into();
-    }
     match error {
+        Error::OldFormalSpec => {
+            "FormalSpec on this machine is too old for the Store, so update FormalSpec and check again.".into()
+        }
         Error::Offline(_) => "You’re offline. Reconnect and try again.".into(),
         Error::NoSpace => "Free up disk space and try again.".into(),
         Error::Denied => "You don’t have permission to change system software.".into(),

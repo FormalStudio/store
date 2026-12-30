@@ -205,13 +205,17 @@ fn release(info: &Release, cx: &App) -> Div {
 impl View {
     fn refusal_reason(&self, error: &Error) -> String {
         if let Error::Unsupported(why) = error
-            && self.support.iter().any(|(id, support)| processor_text(support, &id.source) == Some(why)
-                || support.graphics_package().is_some_and(|provider| *why == format!("Install {} before updating.", provider.name())))
+            && self.support.iter().any(|(id, support)| {
+                processor_text(support, &id.source) == Some(why)
+                    || support
+                        .graphics_package()
+                        .is_some_and(|provider| *why == format!("Install {} before updating.", provider.name()))
+            })
         {
             return why.clone();
         }
         let mut why = crate::transaction::reason(error);
-        if crate::transaction::old_spec(error) {
+        if matches!(error, Error::OldFormalSpec) {
             return why;
         }
         if !why.ends_with(['.', '!', '?']) {
@@ -325,7 +329,7 @@ impl View {
         }
         if matches!(
             self.refused.get(&offer.id),
-            Some(Error::Spec(_) | Error::Failed { .. } | Error::TimedOut(_) | Error::Offline(_))
+            Some(Error::OldFormalSpec | Error::Spec(_) | Error::Failed { .. } | Error::TimedOut(_) | Error::Offline(_))
         ) {
             line = line.child(self.refresh_button(cx));
         }
@@ -652,12 +656,14 @@ impl View {
             && let Some((entry, _)) = self.catalog.with_offer(&id)
         {
             let page = crate::Page::App(entry.id.clone());
-            actions = actions.child(h_flex().child(button("view-graphics", format!("View {}", id.name())).focusable().on_click(
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.show(page.clone(), cx);
-                    this.source = Some(id.clone());
-                }),
-            )));
+            actions = actions.child(h_flex().child(
+                button("view-graphics", format!("View {}", id.name())).focusable().on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.show(page.clone(), cx);
+                        this.source = Some(id.clone());
+                    },
+                )),
+            ));
         }
         if !support.incompatible() || offer.installed.is_some() {
             actions = actions.child(label(self.plan(offer)).wraps().secondary().w_full());
@@ -825,13 +831,16 @@ impl View {
         Some(section(heading.clone()).child(shelf(key, handle).label(heading).gap(px(12.)).h(px(132.)).children(cards)))
     }
 
-    pub(crate) fn details(&self, app: &Entry, layout: Layout, cx: &Context<Self>) -> AnyElement {
-        let chosen = self
-            .source
+    pub(crate) fn selected_offer<'a>(&self, app: &'a Entry) -> Option<&'a Offer> {
+        self.source
             .as_ref()
             .and_then(|id| app.offers.iter().find(|o| &o.id == id))
             .or_else(|| app.offers.iter().find(|o| o.installed.is_some() || self.recorded.contains(&o.id)))
-            .or_else(|| app.offers.first());
+            .or_else(|| app.offers.first())
+    }
+
+    pub(crate) fn details(&self, app: &Entry, layout: Layout, cx: &Context<Self>) -> AnyElement {
+        let chosen = self.selected_offer(app);
         v_flex()
             .gap(px(20.))
             .w_full()

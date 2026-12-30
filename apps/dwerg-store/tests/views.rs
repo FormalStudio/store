@@ -808,6 +808,7 @@ fn create_a_missing_custom_list_only_on_request() {
         r#"#!/bin/sh
 set -eu
 [ "$1" = --spec ] && [ "$2" = "$HOME/spec.star" ] || exit 1
+if [ "$4 $5" = "install --help" ]; then echo --approve-built; exit 0; fi
 if [ "$4" = where ]; then
     printf '%s\n' '{"file":"desktop.star","list":"laptop","for":"machine","exists":false}'
     exit 0
@@ -1056,6 +1057,7 @@ fn offline_install_with_a_local_commit_reports_the_saved_change_once() {
     std::fs::write(root.path().join("spec.star"), "").unwrap();
     let script = r#"#!/bin/sh
 if [ "$1" = activity ]; then echo "${0%/*}"; exit; fi
+if [ "$5" = --help ]; then echo --approve-built; exit; fi
 case "$4" in
     where) echo '{"file":"apps.star","for":"machine","list":"laptop","exists":true}' ;;
     install) echo '{"op":"install"}' ;;
@@ -1108,7 +1110,8 @@ fn failed_removal_check_can_retry_and_unmanaged_removal_is_refused(cx: &mut Test
 fn old_formalspec_and_other_refusals_never_print_program_output(cx: &mut TestApp) {
     let (mut store, engine) = recorded_window(cx, true);
     for (error, expected) in [
-        (Error::Spec("unrecognized subcommand 'where'\nUsage: fspec store".into()), "too old for the Store"),
+        (Error::OldFormalSpec, "too old for the Store"),
+        (Error::Spec("Build failed\nerror: unrecognized subcommand 'where'".into()), "Check the spec file"),
         (Error::Failed { program: "fspec".into(), said: "Usage: fspec".into() }, "check the configuration"),
         (Error::Busy, "Another app"),
         (Error::Offline("Usage: flatpak".into()), "Reconnect"),
@@ -1121,6 +1124,20 @@ fn old_formalspec_and_other_refusals_never_print_program_output(cx: &mut TestApp
         assert!(!store.node("install").enabled);
         store.act(&Back);
     }
+}
+
+#[nd::test]
+fn the_app_explains_an_old_formalspec_once_even_when_the_catalogue_reports_it(cx: &mut TestApp) {
+    let (mut store, engine) = recorded_window(cx, true);
+    let mut catalog = (*async_io::block_on(fake::store(Behaviour::default()).load())).clone();
+    catalog.failed.push(("FormalSpec".into(), Error::OldFormalSpec));
+    store.hear(News::Loaded(Arc::new(catalog)));
+    assert!(store.text().contains("too old for the Store"));
+    *engine.place_error.lock().unwrap() = Some(Error::OldFormalSpec);
+    store.click("app-org.inkscape.Inkscape");
+    store.ready();
+    assert_eq!(store.text().matches("too old for the Store").count(), 1);
+    store.node("refresh");
 }
 
 #[nd::test]

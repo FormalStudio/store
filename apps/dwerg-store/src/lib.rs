@@ -659,9 +659,19 @@ impl Render for View {
         if !self.reviewing() {
             column = column.children(self.activity(layout.narrow, cx));
             if !self.catalog.apps().is_empty() {
-                let failed = self.failed.first().or_else(|| self.catalog.failed.first());
+                let shown = self
+                    .current()
+                    .and_then(|app| self.selected_offer(app))
+                    .filter(|offer| offer.installed.is_none() && !self.recorded.contains(&offer.id))
+                    .and_then(|offer| self.refused.get(&offer.id));
+                let failed =
+                    self.failed.iter().chain(&self.catalog.failed).find(|(_, error)| {
+                        !matches!((error, shown), (Error::OldFormalSpec, Some(Error::OldFormalSpec)))
+                    });
                 if let Some((name, error)) = failed {
-                    let notice = if matches!(error, Error::Offline(_)) {
+                    let notice = if matches!(error, Error::OldFormalSpec) {
+                        Notice::new("FormalSpec", transaction::reason(error))
+                    } else if matches!(error, Error::Offline(_)) {
                         Notice::new("You’re offline", format!("Couldn’t reach {name}."))
                     } else {
                         Notice::new(
