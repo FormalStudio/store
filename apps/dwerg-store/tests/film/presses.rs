@@ -12,6 +12,12 @@ enum Press {
     EarlyTap,
     Covered,
     Interrupted,
+    KeyboardAway,
+    Obstructed,
+    SemanticAfterRelease,
+    CancelOnRaise,
+    DragAfterBlur { stale: bool, painted: bool },
+    CancelAcrossDelay { touch: bool },
     ReleaseEnter,
 }
 
@@ -98,10 +104,13 @@ fn across_questions(narrow: bool, build: bool, press: Press) -> bool {
     let position = gpui::point(gpui::px(x), gpui::px(y));
     let button = MouseButton::Left;
     let modifiers = gpui::Modifiers::default();
-    let down = |click_count| {
+    let down_at = |position, click_count| {
         PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers, click_count, first_mouse: false })
     };
-    let up = |click_count| PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count });
+    let down = |count| down_at(position, count);
+    let up_at =
+        |position, click_count| PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers, click_count });
+    let up = |count| up_at(position, count);
     let enter = |is_held| {
         PlatformInput::KeyDown(KeyDownEvent {
             keystroke: gpui::Keystroke::parse("enter").unwrap(),
@@ -110,7 +119,7 @@ fn across_questions(narrow: bool, build: bool, press: Press) -> bool {
         })
     };
     let release = || PlatformInput::KeyUp(KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
-    let finger = |phase| {
+    let touch_at = |position, phase| {
         PlatformInput::Touch(gpui::TouchEvent {
             id: gpui::TouchId(1),
             phase,
@@ -119,6 +128,7 @@ fn across_questions(narrow: bool, build: bool, press: Press) -> bool {
             force: None,
         })
     };
+    let finger = |phase| touch_at(position, phase);
     let cover = |cx: &mut HeadlessAppContext| {
         use gpui::AppContext as _;
         let other =
@@ -129,7 +139,17 @@ fn across_questions(narrow: bool, build: bool, press: Press) -> bool {
     };
     let one = open(&mut cx).unwrap();
     match press {
-        Press::DoubleClick | Press::EarlyTap | Press::Covered | Press::Interrupted | Press::ReleaseEnter => {
+        Press::DoubleClick
+        | Press::EarlyTap
+        | Press::Covered
+        | Press::Interrupted
+        | Press::ReleaseEnter
+        | Press::KeyboardAway
+        | Press::Obstructed
+        | Press::SemanticAfterRelease
+        | Press::CancelOnRaise
+        | Press::DragAfterBlur { .. }
+        | Press::CancelAcrossDelay { .. } => {
             input(&mut cx, down(1));
             input(&mut cx, up(1));
             if matches!(press, Press::Covered) {
@@ -212,6 +232,100 @@ fn across_questions(narrow: bool, build: bool, press: Press) -> bool {
             advance(&mut cx, if name == "approve" { 510 } else { 100 });
             input(&mut cx, finger(gpui::TouchPhase::Ended));
         }
+        Press::CancelAcrossDelay { touch } => {
+            let rect = cx.update(|cx| host.update(cx, |app| app.bounds_of(id, "decline").unwrap()));
+            let position = gpui::point(gpui::px(rect.origin.x + 20.), gpui::px(rect.origin.y + 16.));
+            advance(&mut cx, 450);
+            input(&mut cx, if touch { touch_at(position, gpui::TouchPhase::Started) } else { down_at(position, 1) });
+            advance(&mut cx, 100);
+            input(&mut cx, if touch { touch_at(position, gpui::TouchPhase::Ended) } else { up_at(position, 1) });
+            assert!(!engine.calls.lock().unwrap().iter().any(|call| call == "install spotify"));
+            return open(&mut cx).is_none();
+        }
+        Press::KeyboardAway | Press::Obstructed => {
+            let notices = std::rc::Rc::new(std::cell::Cell::new(0));
+            let count = notices.clone();
+            let _observer = cx
+                .update_window(handle, |_, w, _| w.observe_window_input(move |_, _| count.set(count.get() + 1)))
+                .unwrap();
+            let overlap = matches!(press, Press::Obstructed);
+            for _ in 0..2 {
+                cx.simulate_window_input(handle, Some(overlap), overlap);
+            }
+            settle(&mut cx);
+            advance(&mut cx, 800);
+            cx.update_window(handle, |_, w, _| {
+                assert!(w.is_window_active() && w.is_visible());
+                assert_eq!(w.has_keyboard_focus(), overlap);
+                assert_eq!(w.is_obstructed(), overlap);
+            })
+            .unwrap();
+            input(&mut cx, down(1));
+            input(&mut cx, up(1));
+            if open(&mut cx) != Some(two) {
+                return false;
+            }
+            // No keyboard on the seat, no obstruction report. Activation suffices.
+            cx.simulate_window_input(handle, None, false);
+            settle(&mut cx);
+            assert_eq!(notices.get(), 2);
+            advance(&mut cx, 210);
+            input(&mut cx, down(2));
+            input(&mut cx, up(2));
+            advance(&mut cx, 300);
+        }
+        Press::SemanticAfterRelease => {
+            let rect = cx.update(|cx| host.update(cx, |app| app.bounds_of(id, "built-files").unwrap()));
+            let list = gpui::point(gpui::px(rect.origin.x + 20.), gpui::px(rect.origin.y + 16.));
+            input(&mut cx, down_at(list, 1));
+            input(&mut cx, up_at(list, 1));
+            advance(&mut cx, 600);
+            cx.update(|cx| {
+                host.update(cx, |app| {
+                    let node = app.node_with_id(id, "approve").unwrap().0;
+                    app.perform(node, &nd::test::SemanticAction::Click).unwrap();
+                })
+            });
+            settle(&mut cx);
+            return open(&mut cx).is_none();
+        }
+        Press::CancelOnRaise => {
+            let rect = cx.update(|cx| host.update(cx, |app| app.bounds_of(id, "decline").unwrap()));
+            let no = gpui::point(gpui::px(rect.origin.x + 20.), gpui::px(rect.origin.y + 16.));
+            input(&mut cx, down_at(no, 1));
+            cover(&mut cx);
+            cx.update_window(handle, |_, w, _| w.activate_window()).unwrap();
+            settle(&mut cx);
+            input(&mut cx, up_at(no, 1));
+            return open(&mut cx).is_none();
+        }
+        Press::DragAfterBlur { stale, painted } => {
+            advance(&mut cx, 600);
+            if stale {
+                input(&mut cx, down(1));
+            }
+            cover(&mut cx);
+            if stale {
+                input(&mut cx, up(1));
+            }
+            cx.update_window(handle, |_, w, _| w.activate_window()).unwrap();
+            settle(&mut cx);
+            cx.advance_clock(Duration::from_millis(501));
+            if painted {
+                settle(&mut cx);
+            }
+            let area = cx.update(|cx| host.update(cx, |app| app.bounds_of(id, "built-files").unwrap()));
+            let list = gpui::point(
+                gpui::px(area.origin.x + area.size.width / 2.),
+                gpui::px(area.origin.y + area.size.height / 2.),
+            );
+            input(&mut cx, down_at(list, 1));
+            input(
+                &mut cx,
+                PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: Some(button), modifiers }),
+            );
+            input(&mut cx, up(1));
+        }
         Press::Covered | Press::Interrupted => {
             if matches!(press, Press::Interrupted) {
                 advance(&mut cx, 600);
@@ -270,6 +384,15 @@ fn each_review_needs_its_own_press() {
                     Press::EarlyTap,
                     Press::Covered,
                     Press::Interrupted,
+                    Press::KeyboardAway,
+                    Press::Obstructed,
+                    Press::SemanticAfterRelease,
+                    Press::CancelOnRaise,
+                    Press::DragAfterBlur { stale: true, painted: true },
+                    Press::DragAfterBlur { stale: true, painted: false },
+                    Press::DragAfterBlur { stale: false, painted: false },
+                    Press::CancelAcrossDelay { touch: false },
+                    Press::CancelAcrossDelay { touch: true },
                     Press::ReleaseEnter,
                 ]);
             }
@@ -280,5 +403,5 @@ fn each_review_needs_its_own_press() {
             }
         }
     }
-    assert!(failures.is_empty(), "answered the next question: {failures:?}");
+    assert!(failures.is_empty(), "unexpected answer state: {failures:?}");
 }

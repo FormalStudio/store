@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 pub struct Recorded {
     pub calls: Mutex<Vec<String>>,
+    pub review_barrier: Mutex<Option<std::path::PathBuf>>,
     pub questions: Mutex<Vec<dwerg_store::Question>>,
     catalog: Arc<Catalog>,
     installed: Arc<Mutex<Vec<OnMachine>>>,
@@ -201,8 +202,19 @@ impl dwerg_store::Engine for Recorded {
             if questions.is_empty() {
                 questions.push(recipe(offer.id.name()));
             }
+            let barrier = self.review_barrier.lock().unwrap().clone();
             for question in questions {
-                job.ask(question)?;
+                if barrier.is_some() {
+                    eprintln!("REVIEW heard");
+                }
+                let answer = job.ask(question);
+                if let Some(path) = &barrier {
+                    eprintln!("REVIEW answered {}", answer.is_ok());
+                    while !path.exists() {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
+                answer?;
             }
         }
         let outcome = *self.outcome.lock().unwrap();
