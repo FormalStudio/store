@@ -117,7 +117,16 @@ uninstall)
   awk -F '\t' -v ref="${last#app/}" -v reach="$reach" '$1 != ref || $3 != reach' "$M/flatpak-apps" > "$M/new"
   cat "$M/new" > "$M/flatpak-apps" ;;
 update)
-  if [ "$1" = --appstream ]; then exit; fi
+  if [ "$1" = --appstream ]; then
+    if [ -e "$M/offline-appstream" ]; then echo "error: No network" >&2; exit 1; fi
+    if [ -e "$M/appstream" ]; then
+      folder="$M/root/var/lib/flatpak/appstream/$last/x86_64/active"
+      mkdir -p "$folder"
+      cp "$M/appstream" "$folder/appstream.xml"
+      touch "$folder"
+    fi
+    exit 0
+  fi
   echo 'Updating…'
   if [ -e "$M/gone" ]; then echo 'error: Unable to load summary' >&2; exit 1; fi
   if [ "$reach" = "$(cat "$M/denied" 2>/dev/null)" ]; then echo 'error: Flatpak system operation Deploy not allowed for user' >&2; exit 1; fi

@@ -81,6 +81,99 @@ fn an_app_that_several_sources_have_is_one_entry() {
 }
 
 #[test]
+fn startup_reads_disk_then_fills_a_missing_or_stale_catalogue_without_a_button() {
+    let machine = Machine::new();
+    let folder = machine.path("root/var/lib/flatpak/appstream/flathub/x86_64/active");
+    fs::remove_dir_all(&folder).unwrap();
+    fs::remove_file(machine.path("root/usr/share/swcatalog/xml/extra.xml.gz")).unwrap();
+    machine.write("flatpak-apps", b"org.example.Notes/x86_64/stable\tflathub\tsystem\t1.0\tn1\tNotes\tWrite\n");
+    machine.write("appstream", FLATHUB.as_bytes());
+    let store = machine.store();
+    let catalog = block_on(store.startup(|initial| {
+        assert!(initial.with_offer(&flathub("org.example.Paint")).is_none());
+        assert!(initial.with_offer(&flathub("org.example.Notes")).unwrap().1.installed.is_some());
+    }));
+    assert!(catalog.failed.is_empty(), "{:?}", catalog.failed);
+    assert!(catalog.with_offer(&flathub("org.example.Paint")).is_some());
+    machine.write("log", b"");
+    block_on(store.startup(|_| {}));
+    let log = fs::read_to_string(machine.path("log")).unwrap();
+    assert!(
+        !log.contains("update --appstream")
+            && !log.contains("Server")
+            && !log.lines().any(|line| line.starts_with("flatpak remote-ls") && !line.contains("--cached")),
+        "{log}"
+    );
+    let old = std::time::SystemTime::now() - Duration::from_secs(13 * 3600);
+    File::open(&folder).unwrap().set_modified(old).unwrap();
+    File::open(machine.path("root/var/lib/pacman/sync/extra.db")).unwrap().set_modified(old).unwrap();
+    machine.write("mirror/extra.db", &gzip(&extra("4.0-1")));
+    block_on(store.startup(|_| {}));
+    assert!(fs::read_to_string(machine.path("log")).unwrap().contains("update --appstream --system flathub"));
+    assert_eq!(offer(&store, &distro("notes")).version.as_deref(), Some("4.0-1"));
+}
+
+#[test]
+fn an_unchanged_catalogue_checked_recently_needs_no_download() {
+    let machine = Machine::new();
+    let folder = machine.path("root/var/lib/flatpak/appstream/flathub/x86_64/active");
+    let old = std::time::SystemTime::now() - Duration::from_secs(13 * 3600);
+    File::open(&folder).unwrap().set_modified(old).unwrap();
+    machine.write("root/var/lib/flatpak/appstream/flathub/x86_64/.timestamp", b"");
+    block_on(machine.store().startup(|_| {}));
+    assert!(!fs::read_to_string(machine.path("log")).unwrap().contains("update --appstream"));
+}
+
+#[test]
+fn a_failed_first_fetch_leaves_installed_apps_and_their_own_icons() {
+    let machine = Machine::new();
+    fs::remove_dir_all(machine.path("root/var/lib/flatpak/appstream")).unwrap();
+    fs::remove_file(machine.path("root/usr/share/swcatalog/xml/extra.xml.gz")).unwrap();
+    machine.write("flatpak-apps", b"org.example.Paint/x86_64/stable\tflathub\tsystem\t1.0\tp1\tPaint\tDraw\n");
+    let icon = "root/var/lib/flatpak/exports/share/icons/hicolor/128x128/apps/org.example.Paint.png";
+    machine.write(icon, b"");
+    machine.write(
+        "root/var/lib/pacman/local/notes-1.0-1/files",
+        b"%FILES%\nusr/share/applications/org.example.Writer.desktop\n",
+    );
+    machine.write(
+        "root/usr/share/applications/org.example.Writer.desktop",
+        b"[Desktop Entry]\nType=Application\nName=Writer\nIcon=writer-icon\n",
+    );
+    machine.write("offline-appstream", b"");
+    let catalog = block_on(machine.store().startup(|_| {}));
+    assert!(catalog.failed.iter().any(|(name, _)| name == "Flathub"));
+    let paint = catalog.with_offer(&flathub("org.example.Paint")).unwrap().0;
+    assert_eq!(paint.icon, Some(Icon::File(machine.path(icon))));
+    let notes = catalog.with_offer(&distro("notes")).unwrap().0;
+    assert_eq!(notes.kind, Kind::Desktop);
+    assert_eq!(notes.icon, Some(Icon::Named("writer-icon".into())));
+}
+
+#[test]
+fn an_installed_flatpak_with_no_catalogue_keeps_its_repository_entry_out_of_explore() {
+    let machine = Machine::new();
+    fs::remove_dir_all(machine.path("root/var/lib/flatpak/appstream")).unwrap();
+    fs::remove_dir_all(machine.path("root/var/lib/pacman/local/notes-1.0-1")).unwrap();
+    machine.write("flatpak-apps", b"org.example.Notes/x86_64/stable\tflathub\tsystem\t1.0\tn1\tNotes\tWrite\n");
+    let catalog = block_on(machine.store().load());
+    let notes = catalog.with_offer(&distro("notes")).unwrap().0;
+    assert_eq!(notes.installed().unwrap().id, flathub("org.example.Notes"));
+}
+
+#[test]
+fn flatpak_does_not_hide_a_missing_repository_catalogue() {
+    let machine = Machine::new();
+    let store = machine.store();
+    assert!(!block_on(store.load()).missing_appstream);
+    fs::remove_file(machine.path("root/usr/share/swcatalog/xml/extra.xml.gz")).unwrap();
+    let catalog = block_on(store.load());
+    assert!(catalog.missing_appstream);
+    assert!(catalog.with_offer(&flathub("org.example.Paint")).is_some());
+    assert!(catalog.with_offer(&distro("notes")).is_some());
+}
+
+#[test]
 fn a_source_that_fails_leaves_the_others() {
     let machine = Machine::new();
     machine.write("root/var/lib/pacman/sync/extra.db", b"<html>log in first</html>");

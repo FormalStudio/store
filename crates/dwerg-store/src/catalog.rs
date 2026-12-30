@@ -12,6 +12,8 @@ use crate::{App, AppId, Error, Kind, Listing, Offer, OfferId, OnMachine, Reach, 
 pub struct Catalog {
     apps: Vec<Arc<App>>,
     by_id: HashMap<AppId, usize>,
+    /// Repository packages were read, but none had desktop metadata before merging with Flatpak.
+    pub missing_appstream: bool,
     /// The sources that there are.
     pub sources: Vec<SourceInfo>,
     /// The ones that could not be read, by their names, and why.
@@ -21,13 +23,30 @@ pub struct Catalog {
 impl Catalog {
     /// Makes one of what the sources list and of what is on the machine.
     pub fn new(sources: Vec<SourceInfo>, listings: Vec<Listing>, machine: &[OnMachine]) -> Self {
+        Self::on(sources, listings, machine, None)
+    }
+
+    pub(crate) fn on(
+        sources: Vec<SourceInfo>,
+        listings: Vec<Listing>,
+        machine: &[OnMachine],
+        environment: Option<&crate::Environment>,
+    ) -> Self {
         let names: HashMap<_, _> = sources.iter().map(|source| (&source.id, &source.name)).collect();
+        let distro = |listing: &Listing| listing.app.offers.iter().any(|o| o.id.source == SourceId::Distro);
+        let missing_appstream = listings.iter().any(distro)
+            && !listings.iter().any(|listing| listing.app.kind == Kind::Desktop && distro(listing));
         let mut apps = merge(listings);
         mark(&mut apps, machine, |id| names.get(id).map_or_else(|| id.to_string(), |name| (*name).clone()));
+        if let Some(machine) = environment {
+            for app in apps.iter_mut().filter(|app| app.installed().is_some()) {
+                crate::sources::icons::installed(app, machine);
+            }
+        }
         tell_apart(&mut apps, &sources);
         apps.sort_by_cached_key(|app| (app.name.to_lowercase(), app.id.clone()));
         let by_id = apps.iter().enumerate().map(|(at, app)| (app.id.clone(), at)).collect();
-        Self { apps: apps.into_iter().map(Arc::new).collect(), by_id, sources, failed: Vec::new() }
+        Self { apps: apps.into_iter().map(Arc::new).collect(), by_id, sources, missing_appstream, failed: Vec::new() }
     }
 
     /// Everything, by name.
@@ -259,13 +278,23 @@ fn mark(apps: &mut Vec<App>, machine: &[OnMachine], source_name: impl Fn(&Source
     unlisted.sort_by(|a, b| a.id.cmp(&b.id));
     // A copy from the other installation, or from a remote that has gone since, belongs to the entry of the same Flatpak.
     let mut flatpaks: HashMap<String, usize> = HashMap::new();
+    let mut desktops = HashMap::new();
     for (at, app) in apps.iter().enumerate() {
+        if app.kind == Kind::Desktop {
+            desktops.insert(key(&app.id.0), at);
+        }
         for offer in app.offers.iter().filter(|offer| matches!(offer.id.source, SourceId::Flatpak(_))) {
             flatpaks.entry(offer.id.reference.clone()).or_insert(at);
         }
     }
     unlisted.retain(|on| {
-        let at = matches!(on.id.source, SourceId::Flatpak(_)).then(|| flatpaks.get(&on.id.reference)).flatten();
+        if !matches!(on.id.source, SourceId::Flatpak(_)) {
+            return true;
+        }
+        let at = flatpaks.get(&on.id.reference).or_else(|| {
+            // Before the remote's first update, only the distribution can have the same AppStream ID.
+            (on.kind == Kind::Desktop).then(|| desktops.get(&key(on.id.name()))).flatten()
+        });
         if let Some(at) = at {
             apps[*at].offers.push(offer_of(on, source_name(&on.id.source)));
         }

@@ -42,12 +42,12 @@ struct Facts {
 }
 
 impl Remote {
-    fn id(&self) -> RemoteId {
+    pub(crate) fn id(&self) -> RemoteId {
         RemoteId::new(&*self.name, self.reach)
     }
 
     /// Whether it is Flathub itself, whose word on who makes an app counts. Any remote can have its name.
-    fn is_flathub(&self) -> bool {
+    pub(crate) fn is_flathub(&self) -> bool {
         let url = url::Url::parse(&self.url);
         url.is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("dl.flathub.org") && url.port().is_none())
     }
@@ -323,19 +323,45 @@ impl Source for Flatpak {
         Ok(Inventory { on: machine, doubts, keeps })
     }
 
+    fn refresh_catalogs(&self) -> Result<bool, Error> {
+        self.refresh_lists(true)
+    }
+
     fn refresh(&self) -> Result<(), Error> {
+        self.refresh_lists(false).map(drop)
+    }
+}
+
+impl Flatpak {
+    fn refresh_lists(&self, startup: bool) -> Result<bool, Error> {
+        let mut fetched = false;
         let mut failure = None;
         for remote in self.sources()? {
-            let age = self.catalog(&remote).and_then(|folder| changed(&folder)?.elapsed().ok());
+            let age = self.catalog(&remote).and_then(|folder| {
+                if !folder.join("appstream.xml").is_file() && !folder.join("appstream.xml.gz").is_file() {
+                    return None;
+                }
+                // Flatpak rewrites only .timestamp when the remote has the same revision.
+                let checked = changed(&folder.with_file_name(".timestamp"));
+                changed(&folder).max(checked)?.elapsed().ok()
+            });
             if age.is_none_or(|age| age > FRESH) {
                 let arguments = ["update", "--appstream", option(remote.reach), &remote.name];
-                failure = self.environment.fetch("flatpak", &arguments).err().or(failure);
+                if let Err(error) = self.environment.fetch("flatpak", &arguments) {
+                    failure = Some(error);
+                    if startup {
+                        continue;
+                    }
+                }
+            } else if startup {
+                continue;
             }
+            fetched = true;
             // Without `--cached` it asks the remote, and keeps the answer for those that ask with it.
             let arguments = ["remote-ls", option(remote.reach), "--app", "--columns=application", &remote.name];
             failure = self.environment.fetch("flatpak", &arguments).err().or(failure);
         }
-        failure.map_or(Ok(()), Err)
+        failure.map_or(Ok(fetched), Err)
     }
 }
 

@@ -182,6 +182,7 @@ impl View {
             }
         }
         self.catalog = catalog;
+        self.picks.take();
     }
 
     pub(crate) fn begin(&mut self, change: Change, cx: &mut Context<Self>) {

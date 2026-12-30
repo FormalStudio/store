@@ -9,12 +9,11 @@ url='https://github.com/FormalStudio/store'
 license=(MIT)
 # libglvnd, vulkan-icd-loader and wayland are opened at run time.
 depends=(
-    dbus fontconfig freetype2 gcc-libs glibc hicolor-icon-theme libglvnd libxcb libxkbcommon.so libxkbcommon-x11.so vulkan-driver
+    archlinux-appstream-data dbus fontconfig freetype2 gcc-libs glibc hicolor-icon-theme libglvnd libxcb libxkbcommon.so libxkbcommon-x11.so vulkan-driver
     vulkan-icd-loader wayland
 )
 makedepends=(clang git pkgconf rustup)
 optdepends=(
-    'archlinux-appstream-data: names, pictures and descriptions of the apps of the repositories'
     'base-devel: build packages of the AUR'
     'flatpak: apps of Flathub and other remotes'
     'polkit: install packages'

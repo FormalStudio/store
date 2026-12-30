@@ -84,6 +84,51 @@ fn local_pictures(catalog: &Catalog, preview: &Path) -> Arc<Catalog> {
     Arc::new(Catalog::new(catalog.sources.clone(), entries, &machine))
 }
 
+fn front_page(catalog: &Catalog) -> Vec<Arc<Entry>> {
+    let mut entries = catalog.apps().to_vec();
+    for entry in &mut entries {
+        if matches!(&entry.icon, Some(Artwork::Named(_))) {
+            Arc::make_mut(entry).icon = None;
+        }
+    }
+    for (id, name, summary, category, verified) in [
+        ("com.play0ad.zeroad", "0 A.D.", "A real-time strategy game of ancient warfare", "Game", false),
+        ("org.kde.optiimage", "OptiImage", "Image optimizer to reduce the size of images", "Graphics", false),
+        ("org.gnome.TwentyFortyEight", "2048", "Obtain the 2048 tile", "Game", false),
+        ("com.usebottles.bottles", "Bottles", "Run Windows software", "Utility", true),
+        ("org.kicad.KiCad", "KiCad", "An EDA suite for schematic and circuit board design", "Development", true),
+        ("org.videolan.VLC", "VLC", "VLC media player, the open-source multimedia player", "Video", false),
+        ("com.heroicgameslauncher.hgl", "Heroic", "Play Epic, GOG and Amazon Games", "Game", true),
+    ] {
+        let mut offer = catalog.get(&AppId("com.spotify.Client".into())).unwrap().offers[0].clone();
+        offer.id.reference = id.into();
+        offer.verified = verified;
+        let mut app = Entry {
+            id: AppId(id.into()),
+            name: name.into(),
+            summary: summary.into(),
+            kind: dwerg_store::Kind::Desktop,
+            categories: vec![category.into()],
+            offers: vec![offer],
+            ..Default::default()
+        };
+        if id == "com.play0ad.zeroad" {
+            let folder = Path::new("tests/pictures/0ad").canonicalize().unwrap();
+            app.icon = Some(Artwork::File(folder.join("icon.png")));
+            app.screenshots.push(dwerg_store::Screenshot {
+                caption: None,
+                images: vec![dwerg_store::Image {
+                    url: folder.join("1.png").to_string_lossy().into_owned(),
+                    width: 1248,
+                    height: 702,
+                }],
+            });
+        }
+        entries.push(Arc::new(app));
+    }
+    entries
+}
+
 fn next_review(view: &mut View, events: &Receiver<News>, cx: &mut Context<View>) {
     let start = std::time::Instant::now();
     while !view.reviewing() {
@@ -96,7 +141,7 @@ fn next_review(view: &mut View, events: &Receiver<News>, cx: &mut Context<View>)
     }
 }
 
-fn desktop(narrow: bool) -> (HeadlessAppContext, GpuiHost, WindowHandle<View>, Receiver<News>) {
+fn desktop(narrow: bool, wide: bool) -> (HeadlessAppContext, GpuiHost, WindowHandle<View>, Receiver<News>) {
     let mut cx = HeadlessAppContext::with_platform(
         current_platform(true).text_system(),
         Arc::new(()),
@@ -109,18 +154,33 @@ fn desktop(narrow: bool) -> (HeadlessAppContext, GpuiHost, WindowHandle<View>, R
             let chrome = GpuiChrome::new(app.backend_as::<GpuiBackend>().unwrap().clone());
             app.set_global(nd::chrome::Chrome(chrome));
             let store = dwerg_store::fake::store(Default::default());
-            opened = Some(open_at(app, store, if narrow { 360. } else { 1040. }, 760.));
+            let (width, height) = if wide {
+                (1690., 1390.)
+            } else if narrow {
+                (360., 760.)
+            } else {
+                (1040., 760.)
+            };
+            opened = Some(open_at(app, store, width, height));
         })
     });
     let (window, news) = opened.unwrap();
     let handle = host.window_handle(window.id()).unwrap();
+    if wide {
+        // The test display clamps the initial window to 1080 points high.
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui::size(gpui::px(1690.), gpui::px(1390.)));
+            window.bounds_changed(cx);
+        })
+        .unwrap();
+    }
     cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
     cx.run_until_parked();
     (cx, host, window, news)
 }
 
-fn render(out: &Path, narrow: bool, preview: &Path) {
-    let (mut cx, host, window, news) = desktop(narrow);
+fn render(out: &Path, narrow: bool, wide: bool, preview: &Path) {
+    let (mut cx, host, window, news) = desktop(narrow, wide);
     let News::Loaded(initial) = news.recv_blocking().unwrap() else { unreachable!() };
     let catalog = local_pictures(&initial, preview);
     let direct = dwerg_store::fake::store(Default::default());
@@ -154,7 +214,23 @@ fn render(out: &Path, narrow: bool, preview: &Path) {
                     view.running = None;
                     view.store = direct.clone();
                     view.catalog = catalog.clone();
+                    view.picks.take();
+                    if matches!(name, "explore" | "explore-next" | "back" | "partial-offline" | "focused-retry") {
+                        let rankings = Rankings {
+                            flathub: vec!["flathub".into()],
+                            popular: vec![
+                                "org.mozilla.firefox".into(),
+                                "com.spotify.Client".into(),
+                                "org.videolan.VLC".into(),
+                            ],
+                            packages: vec!["firefox".into(), "inkscape".into()],
+                            trending: vec!["org.kde.optiimage".into(), "org.gnome.TwentyFortyEight".into()],
+                        };
+                        view.picks =
+                            std::cell::OnceCell::from(picks::Picks::new(&front_page(&catalog), &rankings, 20817));
+                    }
                     view.loading = false;
+                    view.fetching = false;
                     view.dismiss();
                     view.settings = Settings::new(&view.store);
                     view.show(Page::Explore, cx);
@@ -271,6 +347,20 @@ fn render(out: &Path, narrow: bool, preview: &Path) {
                 cx.update_window(handle, |_, window, _| window.refresh()).unwrap();
                 settle(&mut cx);
             }
+            if name == "explore-next" && suffix == "light" {
+                cx.update(|cx| {
+                    host.update(cx, |app| {
+                        let dot = app.node_with_id(window.id(), "featured-page-1").unwrap().0;
+                        app.perform(dot, &nd::test::SemanticAction::Click).unwrap();
+                    });
+                });
+                settle(&mut cx);
+                cx.update(|cx| {
+                    host.update(cx, |app| {
+                        assert_eq!(window.root().read(app).picks().banner.current_page(), 1);
+                    });
+                });
+            }
             if name == "back" && suffix == "light" {
                 let last = catalog.apps().iter().find(|app| app.name == "SuperTuxKart").unwrap();
                 let card = format!("app-{}", last.id);
@@ -302,7 +392,16 @@ fn render(out: &Path, narrow: bool, preview: &Path) {
                 });
             }
             let capture = cx.capture_screenshot(handle).unwrap();
-            let size = if narrow { "-narrow" } else { "" };
+            if wide {
+                assert_eq!(capture.dimensions(), (3380, 2780));
+            }
+            let size = if narrow {
+                "-narrow"
+            } else if wide {
+                "-wide"
+            } else {
+                ""
+            };
             capture.save(out.join(format!("{name}{size}-{suffix}.png"))).unwrap();
             if name == "built" && suffix == "dark" {
                 let previous = cx.update(|cx| {
@@ -371,6 +470,35 @@ fn render(out: &Path, narrow: bool, preview: &Path) {
     };
     let details = |view: &mut View, cx: &mut Context<View>| view.show(Page::App(id.clone()), cx);
     print("explore", &|_, _| {});
+    for name in ["first-start", "catalogue-offline", "missing-metadata"] {
+        print(name, &|view, _| {
+            let machine = catalog
+                .installed()
+                .map(|app| {
+                    let offer = app.installed().unwrap();
+                    OnMachine {
+                        id: offer.id.clone(),
+                        installed: offer.installed.clone().unwrap(),
+                        newer: None,
+                        kind: app.kind,
+                        name: app.name.clone(),
+                        summary: app.summary.clone(),
+                    }
+                })
+                .collect::<Vec<_>>();
+            let mut local = Catalog::new(catalog.sources.clone(), vec![], &machine);
+            local.missing_appstream = true;
+            view.fetching = name == "first-start";
+            if name == "catalogue-offline" {
+                local.failed.push(("Flathub".into(), Error::Offline("No network".into())));
+            }
+            view.catalog = Arc::new(local);
+        });
+    }
+    if wide {
+        return;
+    }
+    print("explore-next", &|_, _| {});
     print("back", &|_, _| {});
     print("app", &details);
     print("formal-install", &|v, cx| {
@@ -599,8 +727,9 @@ fn pictures() {
     let fixtures = tempfile::tempdir().unwrap();
     let preview = fixtures.path().join("caldera-light.png");
     ::image::open("tests/pictures/caldera-light.webp").unwrap().thumbnail_exact(1024, 640).save(&preview).unwrap();
-    render(photos.path(), false, &preview);
-    render(photos.path(), true, &preview);
+    render(photos.path(), false, false, &preview);
+    render(photos.path(), false, true, &preview);
+    render(photos.path(), true, false, &preview);
 
     let files = std::fs::read_dir(photos.path()).unwrap().map(|f| f.unwrap().path()).collect::<Vec<_>>();
     let selected = std::env::var("STORE_SHOTS_ONLY").ok();
@@ -609,6 +738,11 @@ fn pictures() {
     } else {
         assert!(files.len() >= 154, "only {} pictures", files.len());
         vec![
+            "explore",
+            "explore-next",
+            "first-start",
+            "catalogue-offline",
+            "missing-metadata",
             "updates",
             "partial-offline",
             "focused-retry",
@@ -634,7 +768,14 @@ fn pictures() {
     };
     for name in required {
         for scheme in ["light", "dark"] {
-            for width in ["", "-narrow"] {
+            let widths = if matches!(name, "explore" | "first-start" | "catalogue-offline" | "missing-metadata") {
+                &["", "-narrow", "-wide"][..]
+            } else if matches!(name, "offline" | "error" | "loading" | "empty") {
+                &[""][..]
+            } else {
+                &["", "-narrow"][..]
+            };
+            for width in widths {
                 let file = photos.path().join(format!("{name}{width}-{scheme}.png"));
                 assert!(file.is_file(), "missing {}", file.display());
             }

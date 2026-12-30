@@ -232,19 +232,25 @@ impl Alpm {
 
     /// Fetches the lists of the repositories to a place of the store's own. pacman's are left alone, as a machine whose
     /// lists are newer than its packages breaks with the next one that is installed.
-    pub fn refresh(&self) -> Result<(), Error> {
+    pub fn refresh(&self, startup: bool) -> Result<bool, Error> {
+        let mut fetched = false;
         let mut failure = None;
         for name in self.names()? {
             let file = self.fetched(&name);
-            let age = file.metadata().and_then(|about| about.modified()).ok().and_then(|time| time.elapsed().ok());
+            let mut newest = changed(&file);
+            if startup {
+                newest = newest.max(changed(&self.environment.system(&format!("var/lib/pacman/sync/{name}.db"))));
+            }
+            let age = newest.and_then(|time| time.elapsed().ok());
             if age.is_some_and(|age| age < FRESH) {
                 continue;
             }
+            fetched = true;
             if let Err(error) = self.fetch(&name, &file) {
                 failure = Some(error);
             }
         }
-        failure.map_or(Ok(()), Err)
+        failure.map_or(Ok(fetched), Err)
     }
 
     fn fetch(&self, name: &str, file: &Path) -> Result<(), Error> {

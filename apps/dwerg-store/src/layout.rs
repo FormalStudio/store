@@ -7,14 +7,15 @@ use crate::jpeg_xl;
 pub(crate) struct Layout {
     pub narrow: bool,
     pub width: f32,
-    margin: f32,
+    pub height: f32,
+    pub margin: f32,
 }
 
 impl Layout {
-    pub fn new(viewport: f32) -> Self {
+    pub fn new(viewport: f32, height: f32) -> Self {
         let narrow = viewport < 660.;
         let margin = if narrow { 16. } else { 32. };
-        Self { narrow, width: (viewport - margin * 2.).clamp(0., 896.), margin }
+        Self { narrow, height, width: (viewport - margin * 2.).clamp(0., 896.), margin }
     }
 }
 
@@ -49,6 +50,20 @@ pub(crate) fn page(scroll: Div, layout: Layout, content: impl IntoElement, resto
         .child(scroll.size_full().overflow_y_scroll().child(inside))
         .child(edge(true))
         .child(edge(false))
+}
+
+pub(crate) fn shelf_edges(content: impl IntoElement, margin: f32, cx: &App) -> Div {
+    let edge = |left: bool| {
+        let surface = cx.theme().surface.base;
+        let shade = gpui::linear_gradient(
+            if left { 90. } else { 270. },
+            gpui::linear_color_stop(surface, 0.),
+            gpui::linear_color_stop(surface.opacity(0.), 1.),
+        );
+        let band = div().absolute().top_0().bottom_0().w(px(14.)).bg(shade);
+        if left { band.left(px(-margin)) } else { band.right(px(-margin)) }
+    };
+    v_flex().relative().w_full().child(content).child(edge(true)).child(edge(false))
 }
 
 pub(crate) fn surface_box(cx: &App) -> Div {
@@ -97,10 +112,15 @@ pub(crate) fn note(line: impl Into<SharedString>, cx: &App) -> AnyElement {
 }
 
 pub(crate) fn identity(app: &Entry, large: bool, cx: &App) -> Div {
+    app_label(app, large, true, cx)
+}
+
+pub(crate) fn app_label(app: &Entry, large: bool, fallback_icon: bool, cx: &App) -> Div {
     let side = if large { 72 } else { 44 };
     let art = match &app.icon {
         Some(Artwork::File(path)) => Some(icon_file(path, side)),
         Some(Artwork::Web(url)) => Some(ImageSource::url(url.clone())),
+        Some(Artwork::Named(name)) if !fallback_icon => nd_icons::themed(name, side, 1).map(|p| icon_file(&p, side)),
         Some(Artwork::Named(name)) => nd_icons::app_icon(name, side, 1).map(|p| icon_file(&p, side)),
         None => None,
     };
@@ -112,14 +132,17 @@ pub(crate) fn identity(app: &Entry, large: bool, cx: &App) -> Div {
         _ => Icon::symbolic("package-x-generic-symbolic", Icon::Image),
     };
     let art = match art {
-        Some(source) => image(source).still().contain().size(px(side)).flex_none().into_any_element(),
-        None => h_flex()
-            .size(px(side))
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .child(icon(fallback, side * 0.8).text_color(cx.theme().accent))
-            .into_any_element(),
+        Some(source) => Some(image(source).still().contain().size(px(side)).flex_none().into_any_element()),
+        None if !fallback_icon => None,
+        None => Some(
+            h_flex()
+                .size(px(side))
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .child(icon(fallback, side * 0.8).text_color(cx.theme().accent))
+                .into_any_element(),
+        ),
     };
     let title = text(app.name.clone()).font_weight(FontWeight::BOLD).text_size(px(if large { 26. } else { 15. }));
     let words = v_flex()
@@ -128,10 +151,10 @@ pub(crate) fn identity(app: &Entry, large: bool, cx: &App) -> Div {
         .gap(px(4.))
         .child(title)
         .when(!app.summary.is_empty(), |d| d.child(note(app.summary.clone(), cx)));
-    h_flex().items_center().gap(px(14.)).child(art).child(words)
+    h_flex().items_center().gap(px(14.)).children(art).child(words)
 }
 
-pub(crate) fn picture(shot: &Screenshot, name: &str, width: f32, height: f32) -> Option<AnyElement> {
+pub(crate) fn picture(shot: &Screenshot, name: &str, width: f32, height: f32) -> Option<nd::components::Image> {
     let source = shot.at_least((width * 2.) as u32)?;
     let alt = shot.caption.clone().unwrap_or_else(|| format!("{name} screenshot"));
     // Both sides must be definite or GPUI uses the picture's natural aspect for the placeholder.
@@ -141,17 +164,7 @@ pub(crate) fn picture(shot: &Screenshot, name: &str, width: f32, height: f32) ->
     } else {
         (width, height)
     };
-    Some(
-        image(source.url.clone())
-            .alt(alt)
-            .still()
-            .contain()
-            .w(px(w))
-            .h(px(h))
-            .flex_none()
-            .rounded(px(10.))
-            .into_any_element(),
-    )
+    Some(image(source.url.clone()).alt(alt).still().contain().w(px(w)).h(px(h)).flex_none().rounded(px(10.)))
 }
 
 pub(crate) fn paragraphs(blocks: &[Block]) -> Div {

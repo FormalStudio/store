@@ -32,6 +32,7 @@ pub struct Store(Arc<Inner>);
 type MakeSpec = Box<dyn Fn(&Preferences) -> Result<Arc<dyn Engine>, NoSpec> + Send + Sync>;
 
 struct Inner {
+    environment: Option<Arc<Environment>>,
     sources: Vec<Box<dyn Source>>,
     /// Makes the engine for the spec of the machine, if it has one, by what the user wants.
     make_spec: MakeSpec,
@@ -144,11 +145,11 @@ impl Store {
         }
         let direct = Direct::new(environment.clone(), alpm, aur.clone());
         let history = History::new(Some(environment.data.join("dwerg/store/history.json")));
-        let lock = Some(environment.cache.join("transaction.lock"));
+        let machine = Some(environment.clone());
         let make_spec: MakeSpec = Box::new(move |preferences| {
             Ok(Arc::new(FormalSpec::new(environment.clone(), aur.clone(), preferences)?) as Arc<dyn Engine>)
         });
-        Self::made(sources, make_spec, Arc::new(direct), preferences, history, lock)
+        Self::made(sources, make_spec, Arc::new(direct), preferences, history, machine)
     }
 
     /// A store of these. `spec` is the engine for a machine that has a spec.
@@ -164,14 +165,16 @@ impl Store {
         direct: Arc<dyn Engine>,
         preferences: Preferences,
         history: Arc<History>,
-        lock: Option<PathBuf>,
+        environment: Option<Arc<Environment>>,
     ) -> Self {
+        let lock = environment.as_ref().map(|machine| machine.cache.join("transaction.lock"));
         let chosen = Mutex::new((preferences.clone(), direct.clone()));
         let mut read = Read::default();
         read.listings.resize_with(sources.len(), Part::default);
         read.machine.resize_with(sources.len(), Part::default);
         let (read, turn) = (Mutex::new(read), Mutex::default());
-        let store = Self(Arc::new(Inner { sources, make_spec, chosen, direct, read, history, turn, lock }));
+        let store =
+            Self(Arc::new(Inner { environment, sources, make_spec, chosen, direct, read, history, turn, lock }));
         store.prefer(preferences);
         store
     }
@@ -232,6 +235,25 @@ impl Store {
         unblock(move || inner.load()).await
     }
 
+    /// Shows the local catalogue before fetching missing or stale lists. Custom stores stay local.
+    pub async fn startup(&self, local: impl FnOnce(Arc<Catalog>)) -> Arc<Catalog> {
+        let catalog = self.load().await;
+        if self.0.environment.is_none() {
+            return catalog;
+        }
+        local(catalog.clone());
+        let inner = self.0.clone();
+        unblock(move || {
+            let (changed, failed) = inner.each(|source| source.refresh_catalogs().map(|fetched| vec![fetched]));
+            if failed.is_empty() && !changed.contains(&true) {
+                return catalog;
+            }
+            inner.read().unfetched = failed;
+            inner.load()
+        })
+        .await
+    }
+
     /// Has each source fetch its lists anew, and reads them.
     pub async fn refresh(&self) -> Arc<Catalog> {
         let inner = self.0.clone();
@@ -273,7 +295,7 @@ impl Store {
             let listings: Vec<_> =
                 inner.read().listings.iter().flat_map(|part| &part.what).cloned().chain(found).collect();
             let machine = inner.read_machine().0;
-            let catalog = Catalog::new(inner.info(), listings, &machine);
+            let catalog = Catalog::on(inner.info(), listings, &machine, inner.environment.as_deref());
             (with_offers(&catalog, catalog.search(&query), &ids), failed)
         })
         .await
@@ -756,7 +778,7 @@ impl Inner {
             let listings = read.listings.iter().flat_map(|part| &part.what).cloned().collect();
             (listings, read.machine.iter().flat_map(|part| &part.what).cloned().collect::<Vec<_>>())
         };
-        let mut catalog = Catalog::new(self.info(), listings, &machine);
+        let mut catalog = Catalog::on(self.info(), listings, &machine, self.environment.as_deref());
         let mut read = self.read();
         if read.published > ticket {
             return read.catalog.clone();

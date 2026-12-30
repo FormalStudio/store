@@ -15,9 +15,13 @@ machine already has. There is no Dwerg catalogue to download. See [the decisions
    │          View app                                                    │
    └──────────────────────────────────────────────────────────────────────┘
    Categories
-   Graphics             Music             Office             Utilities
-   More apps
+   Games   Graphics   Music & video   Internet   Office   Development   Learning   Health   Utilities
+   Popular
    Icon    Name and summary                Icon    Name and summary
+   Trending
+   Recently updated
+   Games
+   Verified on Flathub
 ```
 
 Open at 1040 × 760 logical pixels, minimum 360 × 420. The Adwaita header owns the window buttons.
@@ -27,23 +31,62 @@ opens settings, Escape and Alt+Left go back. Tab follows the reading order. Icon
 The scroll view fades to the window colour over 16 px at each end, with enough padding to show the
 first and last controls in full.
 
-Centre content at up to 896 px wide with 32 px side margins, 16 below 660. Leave 24 between
+Give Explore up to 1280 px across and other pages up to 896. Centre the content
+with side margins of at least 32 px, 16 below 660. Leave 24 between
 sections, 12 between neighbours and 4 between a title and its summary. The desktop supplies
 the palette, accent and UI face. App name 26 bold, section 18 bold, row name 15 bold,
 copy 15 regular and secondary information 13 regular. Use the monospace face for PKGBUILD.
-No automatic slide show. Page changes, search and progress updates take 0 ms of added motion.
+Page changes, search and progress updates take 0 ms of added motion.
 Native controls use the desktop motion setting. Pictures stay still even with motion on.
 
 ## Finding an app
 
-* **Explore.** Give the first app with a picture space for the picture beside the name. The
-  caption and action live on a plain surface so a white screenshot and a dark one work equally
-  well. Stack at narrow widths. With no pictures use the icon and summary. Never feature a
-  hand-picked id. Group the catalogue by its own categories and omit empty sections. Open a
-  category to see just its apps. The first picture gets 216 px in height, 168 when stacked.
-  App icons are 72 px here and on the detail page, 44 in lists. Centre fallback symbols at
-  80% of the same size so the name, summary and version share one left edge.
-  Boxed groups have a 14 px radius.
+* **Explore.** Use desktop apps from the local catalogue. An installation from any source
+  rules an app out of Featured and the short lists. Keep it in its categories. Wait only
+  for the local catalogue. A ranking can change the order but cannot add an app, a picture
+  or a source. Show each app once on the page.
+  * **Featured.** Start with the first twelve popular apps with screenshots. If there
+    are fewer than five, fill the pool from the local order. Start at the UTC day
+    number since 1970 modulo the pool size. Take consecutive apps, wrapping once.
+    Allow one slide per four available apps, at least one and at most five. Omit
+    Featured when no app has a screenshot. Put the first screenshot beside the
+    app name, summary and View app. Below 660 px, stack the picture under the text.
+    Use the NativeDesktop carousel with one slide visible and dots below it.
+    Advance every eight seconds. Pause on hover and keyboard focus, in inactive
+    windows and when the desktop requests reduced motion.
+    If a screenshot fails, move that app to Other apps and remove its slide.
+  * **Categories.** One shelf of labelled icon buttons opens the full lists. Follow the
+    [desktop menu categories](https://specifications.freedesktop.org/menu/latest/category-registry.html).
+    Music & video matches AudioVideo, Audio or Video, even when the required parent tag
+    is missing. Learning includes Education and Science. Utilities includes System and
+    Settings. Health covers HealthFitness. Ignore toolkit, desktop and plugin tags.
+  * **Lists.** A shelf holds up to ten app cards. Reduce that limit to a third
+    of the available apps on small catalogues, with room for at least three. Show
+    one to four cards across. Scroll sideways through the margins and fade the
+    edges over 14 px. Keep vertical wheel motion for the page. Skip empty lists.
+    Popular alternates Flathub's monthly installs and Arch's share
+    of reports, starting with Flathub. Match by Flatpak app ID on an enabled Flathub
+    remote or by repository package name. Skip libraries and duplicates. A package
+    that installs several desktop apps cannot tell us which app people wanted.
+    Skip its pkgstats rank. Within the rest of the Arch list, show applications
+    with screenshots first and preserve rank within each group. Trending
+    follows Flathub's two-week growth order. Recently updated uses the newest AppStream
+    release in the last 30 UTC dates, newest first. If Popular has no entries, show
+    Discover in local order. Follow with Games, then Verified on Flathub. Only
+    accept publisher verification from Flathub's own AppStream metadata. Rotate
+    through two more populated categories each day. On a catalogue with up to
+    twelve available apps, put any remaining entries under Other apps. With
+    eight to twelve apps, let a lone result join a later shelf. Without
+    either ranking service, the release and category lists and Discover still work.
+  * **Local order.** Prefer apps with icons, then screenshots, then summaries. Break
+    ties by publisher verification, availability from both the distribution and a
+    Flatpak remote, latest release through today and a stable hash of the app ID.
+  * **Missing metadata.** The Arch package requires `archlinux-appstream-data`. When
+    repository packages have no desktop metadata, name the package to install and
+    keep the other sources visible. With no apps, offer Check again.
+  * Icons are 72 px here and on the detail page, 44 in lists. Boxed groups have a
+    14 px radius. Tab follows the visible order. Enter or Space opens the focused
+    app or category.
 * **Search.** Each edit replaces the local results. After 140 ms, ask the remote sources for the latest edit.
   Only the current query may deliver a result. Keep an open remote entry through a failed or declined change until a fresh copy arrives.
   Keep the field open even when empty. Show a search prompt until the first word. A miss names the query and offers a way to clear it.
@@ -112,6 +155,48 @@ Native controls use the desktop motion setting. Pictures stay still even with mo
   actions are available, Update all covers all batches. Call it Update others if any row
   was refused. Explain which updates FormalSpec commits, applies and pushes. Say when everything is up to date and offer to check again.
 
+## First start
+
+Show installed apps and any local catalogue before fetching lists. If Explore has
+nothing to recommend, centre “Fetching app catalogues…” in the available space.
+With a short list already on screen, show the fetch status above it. Installed
+stays usable. If a fetch fails, name the source, explain the failure and
+offer Check again. Keep showing any app lists that are available. When the catalogue
+has no icon for an installed app, look in the matching Flatpak installation's
+exported hicolor icons and then its own app-info directory. For a pacman package,
+read the launcher from its list of installed files and use the desktop entry's Icon.
+
+## Explore requests
+
+After the first local load the Store checks catalogue ages on a worker. For each
+enabled Flatpak remote with no AppStream XML or a last check over 12 hours ago,
+it runs `flatpak update --appstream` and `flatpak remote-ls --app --columns=application`
+for that remote and installation. Flatpak contacts the configured remote for its
+catalogue and summary. For each pacman repository with no list newer than one hour,
+the Store requests `<repository>.db` from its configured mirrors, trying at most
+four. It looks at both pacman's sync database and the Store's own cache, and writes
+only to the latter. Fresh lists need no catalogue request. A startup check never
+sends the installed package names to the AUR. The explicit refresh still checks
+for updates from all sources.
+
+These are the only requests for rankings. Each is a GET with the Store's fixed user
+agent. The addresses never include the query, installed software, locale, processor,
+remote name or a user identifier. There is no submission to pkgstats. The catalogue
+and installation records stay on the machine.
+
+| When | Address |
+| --- | --- |
+| An enabled, enumerable Flatpak remote uses HTTPS on dl.flathub.org | `https://flathub.org/api/v2/collection/popular?page=1&per_page=48` |
+| The same | `https://flathub.org/api/v2/collection/trending?page=1&per_page=48` |
+| The local pacman database exists | `https://pkgstats.archlinux.de/api/packages?limit=5000` |
+
+Workers read each list independently. Keep the last valid answer in the Store cache,
+at most 1 MiB per list on disk and on the wire. Use it for 24 hours, then show it
+while refreshing until it reaches seven days old. Ignore corrupt, oversized or empty
+answers. Never wait for a request before showing the page. AppStream supplies all
+artwork. As on the app page, the image loader can request the screenshot URL and
+remote icon URLs from those entries. It adds no ranking or installation data.
+
 ## Changes
 
 Keep the active operation visible while browsing. Give its name and current step, progress
@@ -164,17 +249,19 @@ Run `cargo test --locked -p dwerg-store-app` on the Linux builder. Set `STORE_SH
 absolute output directory under `artifacts/` to choose where to write the pictures. The default is `artifacts/store-shots`. Compare decoded pixels with
 `tests/golden/store/<architecture>`. With `DWERG_BLESS=1`, stage the pictures under
 `artifacts/blessed/store/<architecture>` for review. Set `STORE_SHOTS_ONLY` to a
-comma-separated list of screen names to capture just those at both widths. A missing
-renderer or set of pictures fails the test. It renders in both
-schemes with motion reduced, at 1040 px and at 360 px for the principal pages. The fixture
-uses local wallpaper thumbnails in place of remote pictures. The headless renderer is a
+comma-separated list of screen names to capture just those screens. A missing
+renderer or set of pictures fails the test. Render both schemes with motion reduced
+at 1040 × 760 and the principal pages at 360 × 760. Explore, first start, failed fetch
+and missing repository data also run at 1690 × 1390. The carousel test opens the next
+slide and checks the page number. It uses local screenshots of 0 A.D. and a wallpaper
+preview. The headless renderer is a
 locked test dependency. After fetching dependencies, `apps/dwerg-store/tests/film/run`
 runs just the picture test offline. Staging skips comparison. Inspect the staged pictures,
 copy the accepted set into the architecture folder and run again without `DWERG_BLESS`.
 
 ## Needs from the backend
 
-The view uses `Store::open`, `Store::search`, `Store::save`, `updates` and the transaction
+The view uses `Store::open`, `Store::startup`, `Store::search`, `Store::save`, `updates` and the transaction
 stream. `Store::undo` takes the offer from the installation. Because the engine reads the
 current preferences, saving a different destination retires this action. The application
 has no second path for editing the spec or calling the package managers.

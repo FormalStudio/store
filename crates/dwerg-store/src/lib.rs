@@ -22,6 +22,7 @@ pub mod helper;
 mod history;
 mod preferences;
 mod program;
+mod rankings;
 mod source;
 mod sources;
 mod store;
@@ -38,6 +39,7 @@ pub use environment::{Environment, HELPER};
 pub use error::Error;
 pub use history::{Change, Record};
 pub use preferences::{Preferences, StoreEngine, StoreList};
+pub use rankings::Rankings;
 pub use source::{Inventory, Listing, OnMachine, Source};
 pub use store::{Store, Update, updates};
 pub use transaction::{

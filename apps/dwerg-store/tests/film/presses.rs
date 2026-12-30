@@ -16,7 +16,7 @@ enum Press {
 }
 
 fn across_questions(narrow: bool, build: bool, press: Press) -> bool {
-    let (mut cx, host, window, news) = desktop(narrow);
+    let (mut cx, host, window, news) = desktop(narrow, false);
     let id = window.id();
     let handle = host.window_handle(id).unwrap();
     let News::Loaded(catalog) = news.recv_blocking().unwrap() else { unreachable!() };
