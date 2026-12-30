@@ -2,7 +2,7 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, PoisonError},
 };
 
 use crate::{Environment, OfferId, SourceId};
@@ -15,6 +15,8 @@ pub enum Support {
     Unknown,
     /// Native on a non-ARM machine.
     Native,
+    /// Installable without a statement about the code that runs.
+    Unspecified,
     /// Native on ARM.
     Arm,
     /// Native on Apple silicon.
@@ -40,6 +42,19 @@ pub enum Support {
 }
 
 impl Support {
+    pub(crate) fn covers(&self, current: &Self) -> bool {
+        let (Self::Fex(approved), Self::Fex(needed)) = (self, current) else {
+            return self == current;
+        };
+        // A retry can find downloads that succeeded before the failure.
+        approved.branch == needed.branch
+            && needed.graphics.iter().all(|d| approved.graphics.as_ref() == Some(d))
+            && needed.runtime.iter().all(|d| approved.runtime.as_ref() == Some(d))
+            && needed.dependencies.iter().all(|d| approved.dependencies.contains(d))
+            && needed.extensions.iter().all(|d| approved.extensions.contains(d))
+            && needed.locales.iter().all(|d| approved.locales.contains(d))
+    }
+
     /// The package the engine must install before the Flatpak.
     pub fn graphics_package(&self) -> Option<OfferId> {
         let Self::Fex(plan) = self else { return None };
@@ -71,7 +86,11 @@ pub struct FexPlan {
     pub runtime: Option<Download>,
     /// The distribution installs the extension before Flatpak runs.
     pub graphics: Option<Download>,
-    /// Direct dependencies the package manager will bring.
+    /// Extensions that Flatpak downloads with the app or its runtime.
+    pub extensions: Vec<Download>,
+    /// Language subsets. The remote reports only the full archive size.
+    pub locales: Vec<Download>,
+    /// Dependencies the package manager will bring.
     pub dependencies: Vec<Download>,
 }
 
@@ -109,27 +128,40 @@ const FEX_ROUTES: &[(&str, Option<GraphicsProvider>)] = &[
 
 pub(crate) struct Hardware {
     pub environment: Arc<Environment>,
-    processor: OnceLock<Processor>,
+    processor: Mutex<Option<Processor>>,
 }
 
 impl Hardware {
     pub fn new(environment: Arc<Environment>) -> Self {
-        Self { environment, processor: OnceLock::new() }
+        Self { environment, processor: Mutex::default() }
+    }
+
+    pub fn refresh(&self) {
+        *self.processor.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     pub fn graphics(&self) -> Result<Option<&'static GraphicsProvider>, Support> {
-        let processor = self.processor.get_or_init(|| Processor::detect(&self.environment));
-        processor.fex.clone()
+        self.processor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| Processor::detect(&self.environment))
+            .fex
+            .clone()
     }
 
     pub fn support(&self, source: &SourceId, arches: &[&str]) -> Support {
-        self.processor.get_or_init(|| Processor::detect(&self.environment)).support(source, arches)
+        self.processor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_or_insert_with(|| Processor::detect(&self.environment))
+            .support(source, arches)
     }
 }
 
 struct Processor {
     arch: String,
     apple: bool,
+    pacman: Vec<String>,
     fex: Result<Option<&'static GraphicsProvider>, Support>,
 }
 
@@ -139,7 +171,13 @@ impl Processor {
         let apple = arm
             && fs::read(env.system("proc/device-tree/compatible"))
                 .is_ok_and(|bytes| bytes.split(|byte| *byte == 0).any(|id| id.starts_with(b"apple,")));
-        Self { arch: env.arch.clone(), apple, fex: if arm { fex_ready(env) } else { Err(Support::MissingFex) } }
+        let pacman = env
+            .ask("pacman-conf", &["Architecture"])
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect();
+        Self { arch: env.arch.clone(), apple, pacman, fex: if arm { fex_ready(env) } else { Err(Support::MissingFex) } }
     }
 
     fn support(&self, source: &SourceId, arches: &[&str]) -> Support {
@@ -147,7 +185,11 @@ impl Processor {
             return Support::Unknown;
         }
         let flatpak = matches!(source, SourceId::Flatpak(_));
-        if arches.contains(&self.arch.as_str()) || (!flatpak && arches.contains(&"any")) {
+        if !flatpak && arches.contains(&"any") {
+            return Support::Unspecified;
+        }
+        let accepted = *source == SourceId::Distro && self.pacman.iter().any(|arch| arches.contains(&arch.as_str()));
+        if arches.contains(&self.arch.as_str()) || accepted {
             return match self.arch.as_str() {
                 "aarch64" if self.apple => Support::AppleSilicon,
                 "aarch64" => Support::Arm,
@@ -239,13 +281,17 @@ mod tests {
             ("x86_64", false, Support::Native),
         ] {
             for fex in [true, false] {
-                let machine =
-                    Processor { arch: host.into(), apple, fex: if fex { Ok(None) } else { Err(Support::MissingFex) } };
+                let machine = Processor {
+                    arch: host.into(),
+                    apple,
+                    pacman: vec![],
+                    fex: if fex { Ok(None) } else { Err(Support::MissingFex) },
+                };
                 for source in [SourceId::Distro, SourceId::Flatpak("hub".into()), SourceId::Aur] {
                     assert_eq!(machine.support(&source, &[]), Support::Unknown);
                     assert_eq!(machine.support(&source, &[host]), native);
                     if !matches!(source, SourceId::Flatpak(_)) {
-                        assert_eq!(machine.support(&source, &["any"]), native);
+                        assert_eq!(machine.support(&source, &["any"]), Support::Unspecified);
                     }
                     if host == "aarch64" {
                         let expected = match source {

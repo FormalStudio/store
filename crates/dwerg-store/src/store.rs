@@ -385,15 +385,17 @@ impl Store {
             if offer.installed.is_none() && is_done_already(engine, machine, &offer)? {
                 return Ok(());
             }
+            let mut graphics = graphics;
             if matches!(offer.id.source, SourceId::Flatpak(_)) {
                 let current = store.support(&offer);
-                if current != offer.support
+                if !offer.support.covers(&current)
                     && (current.incompatible()
                         || matches!(current, Support::Fex(_))
                         || matches!(offer.support, Support::Fex(_)))
                 {
                     return Err(Error::Stale);
                 }
+                graphics = current.graphics_package();
             }
             if let Some(id) = graphics {
                 let catalog = store.catalog();

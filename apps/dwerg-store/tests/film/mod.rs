@@ -391,6 +391,18 @@ fn render(out: &Path, narrow: bool, pictures: &Pictures, preview: &Path) {
                     size: Some(260_300_000),
                 }),
                 branch: Some("25.08".into()),
+                extensions: [
+                    ("org.freedesktop.Platform.GL.default/x86_64/25.08", 147_800_000),
+                    ("org.freedesktop.Platform.GL.default/x86_64/25.08-extra", 147_900_000),
+                    ("org.freedesktop.Platform.codecs-extra/x86_64/25.08-extra", 14_800_000),
+                ]
+                .into_iter()
+                .map(|(name, size)| dwerg_store::Download { name: name.into(), size: Some(size) })
+                .collect(),
+                locales: vec![dwerg_store::Download {
+                    name: "org.freedesktop.Platform.Locale/x86_64/25.08".into(),
+                    size: Some(380_100_000),
+                }],
                 dependencies: vec![],
             })),
             1,

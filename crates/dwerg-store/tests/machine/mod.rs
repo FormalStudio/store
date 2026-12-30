@@ -50,6 +50,7 @@ pub const FLATHUB: &str = r#"<?xml version="1.0"?>
 
 const PACMAN_CONF: &str = r#"case "$1" in
 --repo-list) printf 'core\nextra\n' ;;
+Architecture) printf 'x86_64\nx86_64_v2\nx86_64_v3\nx86_64_v4\nznver4\n' ;;
 IgnorePkg) cat "$M/held" ;;
 --repo) cat "$M/servers" 2>/dev/null || echo "file://$M/mirror" ;;
 esac"#;
@@ -69,7 +70,7 @@ for word; do
 done
 for last; do :; done
 case $verb in
---gl-drivers) echo aurora ;;
+--gl-drivers) printf 'aurora\ndefault\nhost\n' ;;
 --supported-arches) cat "$M/arches" ;;
 remotes) cat "$M/flatpak-remotes" ;;
 remote-add) printf '%s\tFlathub\t%s\tuser\n' "$3" "${4%flathub.flatpakrepo}" >> "$M/flatpak-remotes" ;;
@@ -85,8 +86,10 @@ remote-ls)
   *) awk -F '\t' '{ print $1 "\t" $2 "\t3.0\302\240MB\t9.0 MB" }' "$M/remote-$last" ;;
   esac ;;
 remote-info)
+  if [ "$reach" = system ] && [ -f "$M/user-only" ]; then exit 1; fi
   case "$*" in
   *--show-runtime*) cat "$M/runtime" ; exit ;;
+  *--show-metadata*app/*) exit 0 ;;
   *--show-metadata*) cat "$M/extensions" ; exit ;;
   esac
   awk -F '\t' -v ref="$last" '$1 == ref { print $3 "0123456789" }' "$M/remote-$3" ;;

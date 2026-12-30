@@ -1415,6 +1415,14 @@ fn processor_support_shows_the_downloads_before_install(cx: &mut TestApp) {
     app.offers[1].support = Support::Fex(Box::new(FexPlan {
         graphics: Some(Download { name: "graphics-provider".into(), size: Some(37_420_000) }),
         runtime: Some(Download { name: "org.freedesktop.Platform/x86_64/25.08".into(), size: Some(260_300_000) }),
+        extensions: vec![Download {
+            name: "org.freedesktop.Platform.GL.default/x86_64/25.08".into(),
+            size: Some(147_800_000),
+        }],
+        locales: vec![Download {
+            name: "org.freedesktop.Platform.Locale/x86_64/25.08".into(),
+            size: Some(380_100_000),
+        }],
         ..FexPlan::default()
     }));
     let catalog = Catalog::new(vec![], vec![dwerg_store::Listing { app, aliases: vec![] }], &[]);
@@ -1429,6 +1437,8 @@ fn processor_support_shows_the_downloads_before_install(cx: &mut TestApp) {
     for line in [
         "x86 only. Runs through FEX.",
         "graphics-provider (37.4 MB)",
+        "org.freedesktop.Platform.GL.default/x86_64/25.08 (147.8 MB)",
+        "org.freedesktop.Platform.Locale/x86_64/25.08 (up to 380.1 MB)",
         "org.freedesktop.Platform/x86_64/25.08 (260.3 MB)",
         "Installs a Flatpak",
     ] {
@@ -1467,4 +1477,20 @@ fn processor_support_excludes_incompatible_updates(cx: &mut TestApp) {
     store.click("update-all");
     store.finished();
     assert_eq!(*spec.calls.lock().unwrap(), ["update libexample01", "update libexample02"]);
+}
+
+#[nd::test]
+fn processor_review_system_updates_are_ready_before_aur_recipes(cx: &mut TestApp) {
+    let mut machine = support::packages(2);
+    machine[1].id.source = dwerg_store::SourceId::Aur;
+    let (backend, _) = support::recorded(Arc::new(Catalog::new(vec![], vec![], &machine)));
+    let (window, news) = open(cx, backend);
+    let mut store = StoreWindow { cx, window, news };
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    store.emit("pages", SelectChanged { index: 2 });
+    store.wait(|n| matches!(n, News::Availability(..)));
+    assert!(store.node("update-system").enabled);
+    assert!(!store.node(&format!("apply-{}", machine[1].id)).enabled);
+    store.ready();
+    assert!(store.node("update-all").enabled);
 }

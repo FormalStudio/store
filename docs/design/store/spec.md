@@ -128,7 +128,8 @@ Other lists open the app page and have no Install action.
 | --- | --- |
 | Native on ARM | Runs natively on ARM. |
 | Native on Apple silicon | Runs natively on Apple silicon. |
-| Native on x86 | Omit the line. |
+| Native on x86, including builds pacman accepts for that processor | Omit the line. |
+| Package marked `any` | Omit the line. A wrapper can start code for a different processor. |
 | x86 Flatpak on ARM with FEX | x86 only. Runs through FEX. |
 | No working interpreter | x86 only. FEX isn’t set up on this computer. |
 | No root filesystem | x86 only. FEX needs an x86 system image. |
@@ -137,9 +138,15 @@ Other lists open the app page and have no Install action.
 | Missing runtime | x86 only. The required Flatpak runtime is unavailable. |
 | x86 build without a working route | x86 only. Can’t run on this computer. |
 | x86 recipe on ARM, even with FEX | x86 only. Can’t build on this computer. |
-| ARM build on x86 | ARM only. Can’t run on this computer. |
+| ARM-only package on x86, outside the Flatpak catalog | ARM only. Can’t run on this computer. |
 | Other incompatible build | Can’t run on this computer. |
-| No answer | Processor support unknown. |
+| No answer on ARM | Processor support unknown. |
+| No AUR answer on x86 | Omit the line. |
+
+On x86, read only the x86 Flatpak catalog. List the components that AppStream
+describes, including add-ons. A remote summary alone cannot identify desktop apps.
+Check again reads the current FEX setup. In Updates, leave each checked action
+available while the Store reads AUR recipes.
 
 Disable installation and updates for incompatible builds. Leave Remove available.
 An unknown result leaves the decision to the package manager. The line is text in the
@@ -148,7 +155,9 @@ accessibility tree and wraps at the same width as the plan.
 When the Store can supply the missing graphics support, show the FEX line. Before
 Install, list each extra download with its size under the plan. Say which package
 installs graphics for everyone and which runtime Flatpak installs. Leave out what is
-already installed. Install the package first with the selected engine. If the engine
+already installed. Include extensions, the full dependency chain for the graphics
+package and an upper bound for language files when Flatpak downloads a subset.
+A retry skips what the first attempt installed. Install the package first with the selected engine. If the engine
 refuses it, link to the package and keep Install disabled. Never select another source
 to get around a refusal.
 

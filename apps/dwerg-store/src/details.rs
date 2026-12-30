@@ -34,7 +34,7 @@ fn source(offer: &Offer) -> String {
 
 pub(crate) fn processor_text(support: &Support, source: &SourceId) -> Option<&'static str> {
     Some(match support {
-        Support::Native => return None,
+        Support::Native | Support::Unspecified => return None,
         Support::Arm => "Runs natively on ARM.",
         Support::AppleSilicon => "Runs natively on Apple silicon.",
         Support::Fex(_) => "x86 only. Runs through FEX.",
@@ -201,9 +201,14 @@ impl View {
         {
             let packages = plan.graphics.iter().chain(&plan.dependencies).map(|item| ("Graphics for everyone", item));
             let runtimes = plan.runtime.iter().map(|item| ("Flatpak runtime", item));
-            for (label, item) in packages.chain(runtimes) {
+            let extensions = plan.extensions.iter().map(|item| ("Flatpak extension", item));
+            for (label, item) in packages.chain(runtimes).chain(extensions) {
                 let size = item.size.map_or_else(String::new, |bytes| format!(" ({})", size_of(bytes)));
                 actions = actions.child(note(format!("{label} · {}{size}", item.name), cx));
+            }
+            for item in &plan.locales {
+                let size = item.size.map_or_else(String::new, |bytes| format!(" (up to {})", size_of(bytes)));
+                actions = actions.child(note(format!("Languages · {}{size}", item.name), cx));
             }
         }
         if matches!(self.refused.get(&offer.id), Some(Error::Spec(_) | Error::Failed { .. } | Error::TimedOut(_))) {
@@ -411,7 +416,8 @@ impl View {
         offers: Vec<OfferId>,
         cx: &Context<Self>,
     ) -> Button {
-        let busy = self.running.is_some() || self.checking || self.loading || self.settings.saving;
+        let pending = self.checking && offers.iter().any(|id| !self.support.contains_key(id));
+        let busy = self.running.is_some() || pending || self.loading || self.settings.saving;
         button(id, caption).tab_stop(!busy).disabled(busy).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             if !busy {
                 this.begin(Change::Update(offers.clone()), cx);
