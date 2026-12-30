@@ -362,9 +362,13 @@ pub enum Permission {
     Other(String),
 }
 
-/// The groups of a key file, read as GLib does for Flatpak: a line that GLib refuses makes the whole file unreadable.
+/// The groups of a key file, read as GLib does for Flatpak: a line that GLib refuses makes the whole file unreadable. So does
+/// a control character, of which a reader can make a blank, the end of the text or a part of a name.
 fn key_file(text: &str) -> Option<HashMap<&str, BTreeMap<&str, &str>>> {
-    let space = |c: char| c.is_ascii_whitespace() || c == '\x0b';
+    if text.contains(|c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
+        return None;
+    }
+    let space = |c: char| c.is_ascii_whitespace();
     let mut groups = HashMap::<_, BTreeMap<_, _>>::new();
     let mut group = None;
     for line in text.lines().map(|line| line.trim_start_matches(space)) {
@@ -917,6 +921,9 @@ mod tests {
             "[Context]\nfilesystems=/a\\",
             "[Session Bus Policy]\norg.example.A=talk # no\n",
             "[Context] x\n",
+            "[Context]\nsockets=session-bus;\n\x0bsockets=wayland;\n",
+            "[Context]\nsockets=session-bus;\nsockets\x0b=wayland;\n",
+            "[Context]\nsockets=session-bus;\n\0sockets=wayland;\n",
         ] {
             assert_eq!(permissions(broken), None, "{broken}");
         }
