@@ -4,6 +4,7 @@
 #[path = "../support/pictures.rs"]
 mod pictures;
 mod presses;
+mod review;
 #[path = "../support/mod.rs"]
 mod support;
 
@@ -16,8 +17,78 @@ use nd_theme::{OsTheme, Scheme};
 use pictures::Pictures;
 use std::path::Path;
 
+fn catalogue_icon(pictures: &Pictures, id: &str) -> Artwork {
+    let path = Path::new("tests/pictures/catalogue").join(format!("{id}.png"));
+    let url = pictures.show(&path);
+    for side in [44., 64., 88.] {
+        Pictures::decode(&url, side, side, 2.);
+    }
+    Artwork::Web(url)
+}
+
+fn installed_packages(app: &Entry) -> impl Iterator<Item = OnMachine> {
+    app.offers.iter().filter_map(|offer| {
+        let installed = offer.installed.as_ref()?;
+        Some(OnMachine {
+            id: offer.id.clone(),
+            installed: dwerg_store::Installed { update: installed.update || app.name == "Boxes", ..installed.clone() },
+            newer: (app.name == "Boxes").then(|| "50.0".to_owned()),
+            name: app.name.clone(),
+            summary: app.summary.clone(),
+            kind: app.kind,
+        })
+    })
+}
+
+fn with_related(pictures: &Pictures, app: Entry) -> Arc<Catalog> {
+    let mut entries = vec![];
+    for line in include_str!("../pictures/catalogue/apps.tsv").lines() {
+        let fields = line.split('\t').collect::<Vec<_>>();
+        let [id, name, summary, developer, categories, license] = fields[..] else { panic!("{line}") };
+        let categories: Vec<String> = categories.split(',').map(String::from).collect();
+        if app.id.0 == id || !categories.iter().any(|c| app.categories.contains(c)) {
+            continue;
+        }
+        let offer = Offer {
+            id: OfferId {
+                source: dwerg_store::SourceId::Flatpak("flathub".into()),
+                reference: format!("app/{id}/{}/stable", std::env::consts::ARCH),
+            },
+            source_name: "Flathub".into(),
+            support: Support::Native,
+            installation: None,
+            repository: None,
+            version: None,
+            download_size: None,
+            installed_size: None,
+            installed: None,
+            aur: None,
+            verified: false,
+        };
+        let other = Entry {
+            id: AppId(id.into()),
+            name: name.into(),
+            summary: summary.into(),
+            developer: Some(developer.into()),
+            kind: dwerg_store::Kind::Desktop,
+            icon: Some(catalogue_icon(pictures, id)),
+            categories,
+            license: Some(license.into()),
+            offers: vec![offer],
+            ..Default::default()
+        };
+        entries.push(Listing { app: other, aliases: vec![] });
+    }
+    let machine = installed_packages(&app).collect::<Vec<_>>();
+    entries.push(Listing { app, aliases: vec![] });
+    Arc::new(Catalog::new(vec![], entries, &machine))
+}
+
+const LANDSCAPES: [&str; 3] = ["caldera-light", "strait-dark", "dunes-light"];
+const LANDSCAPE_SIZE: (u32, u32) = (1280, 800);
+
 // The fake's pictures live on example.org. Exercise the real decoder without a network.
-fn local_pictures(catalog: &Catalog, pictures: &Pictures, preview: &Path) -> Arc<Catalog> {
+fn local_pictures(catalog: &Catalog, pictures: &Pictures, previews: &Path) -> Arc<Catalog> {
     let mut machine = support::packages(5);
     for package in &mut machine {
         package.installed.update = false;
@@ -26,30 +97,10 @@ fn local_pictures(catalog: &Catalog, pictures: &Pictures, preview: &Path) -> Arc
     let mut entries = Vec::new();
     for entry in catalog.apps() {
         let mut app = (**entry).clone();
-        for offer in &app.offers {
-            if let Some(installed) = &offer.installed {
-                machine.push(OnMachine {
-                    id: offer.id.clone(),
-                    installed: dwerg_store::Installed {
-                        update: installed.update || app.name == "Boxes",
-                        ..installed.clone()
-                    },
-                    newer: (app.name == "Boxes").then(|| "50.0".to_owned()),
-                    name: app.name.clone(),
-                    summary: app.summary.clone(),
-                    kind: app.kind,
-                });
-            }
+        machine.extend(installed_packages(&app));
+        if app.kind == dwerg_store::Kind::Desktop {
+            app.icon = Some(catalogue_icon(pictures, &app.id.0));
         }
-        let icon = match app.name.as_str() {
-            "Boxes" => "package-x-generic",
-            "Firefox" => "firefox",
-            "Inkscape" => "image-x-generic",
-            "Spotify" => "spotify",
-            "SuperTuxKart" => "video-x-generic",
-            _ => "text-x-script",
-        };
-        app.icon = Some(Artwork::Named(icon.into()));
         app.description = match app.name.as_str() {
             "Firefox" => {
                 vec![Block::Paragraph("Group related tabs, save bookmarks and sync them across your devices.".into())]
@@ -68,19 +119,14 @@ fn local_pictures(catalog: &Catalog, pictures: &Pictures, preview: &Path) -> Arc
     app.summary = "Choose a landscape for your desktop".into();
     app.id = AppId("org.example.Backgrounds".into());
     app.developer = Some("Dwerg".into());
-    app.icon = Some(Artwork::Named("org.gnome.Loupe".into()));
+    app.icon = Some(catalogue_icon(pictures, "org.gnome.Loupe"));
     app.description = vec![Block::Paragraph("Choose a picture for each display. Follow the daylight with matching light and dark versions of the same landscape.".into())];
     app.categories = vec!["Graphics".into(), "Utility".into()];
-    for (shot, scene) in app.screenshots.iter_mut().zip(["caldera-light", "strait-dark", "dunes-light"]) {
+    for (shot, scene) in app.screenshots.iter_mut().zip(LANDSCAPES) {
         shot.caption = Some(scene.into());
         for picture in &mut shot.images {
-            let (path, size) = if scene == "caldera-light" {
-                (preview.to_owned(), (1024, 640))
-            } else {
-                (Path::new("tests/pictures").join(format!("{scene}.webp")), (384, 240))
-            };
-            picture.url = pictures.show(&path);
-            (picture.width, picture.height) = size;
+            picture.url = pictures.show(&previews.join(format!("{scene}.png")));
+            (picture.width, picture.height) = LANDSCAPE_SIZE;
         }
     }
     entries.push(Listing { app, aliases: vec![] });
@@ -100,6 +146,7 @@ fn next_review(view: &mut View, events: &Receiver<News>, cx: &mut Context<View>)
 }
 
 fn desktop(narrow: bool, wide: bool) -> (HeadlessAppContext, GpuiHost, WindowHandle<View>, Receiver<News>) {
+    nd_icons::theme_name();
     let mut cx = HeadlessAppContext::with_platform(
         current_platform(true).text_system(),
         Arc::new(()),
@@ -188,10 +235,10 @@ fn game(pictures: &Pictures) -> Entry {
     }
 }
 
-fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, preview: &Path) {
+fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, previews: &Path) {
     let (mut cx, host, window, news) = desktop(narrow, wide);
     let News::Loaded(initial) = news.recv_blocking().unwrap() else { unreachable!() };
-    let catalog = local_pictures(&initial, pictures, preview);
+    let catalog = local_pictures(&initial, pictures, previews);
     let direct = dwerg_store::fake::store(Default::default());
     let (spec, engine) = support::recorded(catalog.clone());
     *engine.entry.lock().unwrap() = Some(dwerg_store::SpecEntry {
@@ -207,6 +254,14 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, preview: &P
     });
     let id = AppId("org.example.Backgrounds".into());
     let app = catalog.get(&id).unwrap();
+    if !wide {
+        let (_, _, side) = details::slide_width(if narrow { 328. } else { 976. }, app.screenshots.len(), false);
+        for shot in &app.screenshots {
+            let source = &shot.images[0];
+            let (w, h) = layout::picture_size(source, side, 560.);
+            Pictures::decode(&source.url, w, h, 2.);
+        }
+    }
     let selection = std::env::var("STORE_SHOTS_ONLY").ok();
     let selected = |name: &str| selection.as_deref().is_none_or(|names| names.split(',').any(|n| n == name));
     let mut print = |name: &str, setup: &dyn Fn(&mut View, &mut Context<View>)| {
@@ -382,6 +437,46 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, preview: &P
                 ""
             };
             capture.save(out.join(format!("{name}{size}-{suffix}.png"))).unwrap();
+            if name == "game" {
+                use nd::components::ShelfScroll;
+                let frame = cx.update(|cx| host.update(cx, |app| app.bounds_of(window.id(), "picture-0").unwrap()));
+                let y = (2. * frame.origin.y + frame.size.height) as u32;
+                let margin = if wide {
+                    185
+                } else if narrow {
+                    16
+                } else {
+                    32
+                };
+                assert_eq!(frame.origin.x, margin as f32);
+                let edges = |shot: &::image::RgbaImage| {
+                    let picture = |x| (y - 48..y + 48).any(|row| shot.get_pixel(x, row) != capture.get_pixel(2, y));
+                    let right = shot.width() - 1;
+                    [picture(2), picture(2 * margin + 4), picture(right - 2 * margin - 4), picture(right - 2)]
+                };
+                assert_eq!(edges(&capture), [false, true, true, true], "first picture{size}");
+                for (position, request) in [
+                    ("middle", ShelfScroll::Offset(frame.size.width * 0.4)),
+                    ("end", ShelfScroll::Item(usize::MAX)),
+                    ("start", ShelfScroll::Item(0)),
+                ] {
+                    cx.update(|cx| {
+                        host.update(cx, |app| {
+                            window.root().update(app, |view, cx| {
+                                view.details.pictures.scroll(request);
+                                cx.notify();
+                            })
+                        })
+                    });
+                    settle(&mut cx);
+                    if position != "start" {
+                        let shot = cx.capture_screenshot(handle).unwrap();
+                        let expected = [true, true, true, position == "middle"];
+                        assert_eq!(edges(&shot), expected, "{position} picture{size}");
+                        shot.save(out.join(format!("game-{position}{size}-{suffix}.png"))).unwrap();
+                    }
+                }
+            }
             if name == "game" && suffix == "dark" {
                 for control in ["picture-0", "viewer-page-1", "close-picture"] {
                     cx.update(|cx| {
@@ -465,12 +560,29 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, preview: &P
     };
     print("game", &|v, cx| {
         let game = game(pictures);
+        let width = if wide {
+            1320.
+        } else if narrow {
+            328.
+        } else {
+            976.
+        };
+        let (_, _, side) = details::slide_width(width, game.screenshots.len(), false);
+        for shot in &game.screenshots {
+            let source = &shot.images[0];
+            let (w, h) = layout::picture_size(source, side, 560.);
+            Pictures::decode(&source.url, w, h, 2.);
+        }
+        if let Some(Artwork::Web(url)) = &game.icon {
+            let size = if narrow { 64. } else { 88. };
+            Pictures::decode(url, size, size, 2.);
+        }
         let id = game.id.clone();
         let offer = game.offers[0].id.clone();
-        v.catalog = Arc::new(Catalog::new(vec![], vec![Listing { app: game, aliases: vec![] }], &[]));
+        v.catalog = with_related(pictures, game);
         v.show(Page::App(id), cx);
         use dwerg_store::Permission::*;
-        v.details.access.insert(offer, vec![Network, Audio, X11, Graphics]);
+        v.details.access.insert(offer, Some(vec![Network, Audio, X11, Graphics]));
     });
     if wide {
         return;
@@ -494,6 +606,18 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, preview: &P
                     size: Some(260_300_000),
                 }),
                 branch: Some("25.08".into()),
+                extensions: [
+                    ("org.freedesktop.Platform.GL.default/x86_64/25.08", 147_800_000),
+                    ("org.freedesktop.Platform.GL.default/x86_64/25.08-extra", 147_900_000),
+                    ("org.freedesktop.Platform.codecs-extra/x86_64/25.08-extra", 14_800_000),
+                ]
+                .into_iter()
+                .map(|(name, size)| dwerg_store::Download { name: name.into(), size: Some(size) })
+                .collect(),
+                locales: vec![dwerg_store::Download {
+                    name: "org.freedesktop.Platform.Locale/x86_64/25.08".into(),
+                    size: Some(380_100_000),
+                }],
                 dependencies: vec![],
             })),
             1,
@@ -551,7 +675,7 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, preview: &P
         facts.votes = 26;
         facts.modified = Some(1_797_673_631);
         app.offers.push(other);
-        v.catalog = Arc::new(Catalog::new(vec![], vec![Listing { app, aliases: vec![] }], &[]));
+        v.catalog = with_related(pictures, app);
         v.show(Page::App(id), cx);
         v.source = v.current().map(|app| app.offers[1].id.clone());
     });
@@ -626,8 +750,10 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, preview: &P
     print("declared", &|v, cx| {
         v.store = spec.clone();
         let id = AppId("org.mozilla.firefox".into());
-        v.show(Page::App(id.clone()), cx);
         let app = catalog.get(&id).unwrap();
+        v.catalog = with_related(pictures, (**app).clone());
+        v.show(Page::App(id.clone()), cx);
+        assert!(v.current().unwrap().installed().is_some());
         let (send, events) = async_channel::unbounded();
         v.send = send;
         v.request_removal(app.name.clone(), app.installed().unwrap().clone(), cx);
@@ -770,15 +896,21 @@ fn pictures() {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| std::path::PathBuf::from("../../artifacts/store-shots"));
     let photos = tempfile::tempdir().unwrap();
-    // At 2x the largest screenshot is 1024 by 640. Enlarging the thumbnail
-    // samples outside its GPU atlas tile, whose neighbours depend on load order.
-    let fixtures = tempfile::tempdir().unwrap();
-    let preview = fixtures.path().join("caldera-light.png");
-    ::image::open("tests/pictures/caldera-light.webp").unwrap().thumbnail_exact(1024, 640).save(&preview).unwrap();
+    // At 2x a slide is up to 1270 pixels wide. Upscaling a smaller image samples
+    // adjacent atlas tiles, whose contents depend on the decode order.
+    let previews = tempfile::tempdir().unwrap();
+    let (width, height) = LANDSCAPE_SIZE;
+    for scene in LANDSCAPES {
+        ::image::open(format!("tests/pictures/{scene}.webp"))
+            .unwrap()
+            .thumbnail_exact(width, height)
+            .save(previews.path().join(format!("{scene}.png")))
+            .unwrap();
+    }
     let pictures = Pictures::serve();
-    render(photos.path(), false, false, &pictures, &preview);
-    render(photos.path(), true, false, &pictures, &preview);
-    render(photos.path(), false, true, &pictures, &preview);
+    render(photos.path(), false, false, &pictures, previews.path());
+    render(photos.path(), true, false, &pictures, previews.path());
+    render(photos.path(), false, true, &pictures, previews.path());
 
     let files = std::fs::read_dir(photos.path()).unwrap().map(|f| f.unwrap().path()).collect::<Vec<_>>();
     let selected = std::env::var("STORE_SHOTS_ONLY").ok();
@@ -814,7 +946,11 @@ fn pictures() {
     for name in required {
         for scheme in ["light", "dark"] {
             if name == "game" {
-                assert!(photos.path().join(format!("game-wide-{scheme}.png")).is_file());
+                for position in ["", "-middle", "-end"] {
+                    for size in ["", "-narrow", "-wide"] {
+                        assert!(photos.path().join(format!("game{position}{size}-{scheme}.png")).is_file());
+                    }
+                }
             }
             for width in ["", "-narrow"] {
                 let file = photos.path().join(format!("{name}{width}-{scheme}.png"));

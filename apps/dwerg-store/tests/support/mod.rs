@@ -24,6 +24,7 @@ pub struct Recorded {
     pub outcome: Mutex<dwerg_store::Outcome>,
     pub update_error: Arc<Mutex<Option<Error>>>,
     pub interrupt_update: Mutex<Option<Error>>,
+    pub slow_aur: std::sync::atomic::AtomicBool,
 }
 
 pub fn recorded(catalog: Arc<Catalog>) -> (Store, Arc<Recorded>) {
@@ -90,6 +91,12 @@ impl Source for Recorded {
     }
     fn list(&self) -> Result<Vec<Listing>, Error> {
         Ok(self.catalog.apps().iter().map(|app| Listing { app: (**app).clone(), aliases: vec![] }).collect())
+    }
+    fn support(&self, offer: &dwerg_store::Offer, _: Reach) -> dwerg_store::Support {
+        if offer.id.source == dwerg_store::SourceId::Aur && self.slow_aur.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        }
+        offer.support.clone()
     }
     fn refresh(&self) -> Result<(), Error> {
         self.calls.lock().unwrap().push("refresh".into());

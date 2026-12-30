@@ -82,6 +82,9 @@ pub(crate) fn reason(error: &Error) -> String {
         }
         Error::Offline(_) => "You’re offline. Reconnect and try again.".into(),
         Error::NoSpace => "Free up disk space and try again.".into(),
+        Error::AuthenticationUnavailable => {
+            "Couldn’t ask for a password. Check that a polkit authentication agent is running.".into()
+        }
         Error::Denied => "You don’t have permission to change system software.".into(),
         Error::Busy => "Another app is changing system software. Try again when it finishes.".into(),
         Error::TimedOut(_) => "The request timed out.".into(),
@@ -102,7 +105,15 @@ pub(crate) fn reason(error: &Error) -> String {
             "FormalSpec couldn’t use the selected apps list. Check the spec file in Store settings.".into()
         }
         Error::Unapproved(_) => "The package doesn’t match the files you reviewed. Review the build again.".into(),
-        Error::Missing(_) => "A required program is missing. Check the software source in Store settings.".into(),
+        Error::Missing(program) if matches!(program.as_str(), "makepkg" | "base-devel") => {
+            "Install base-devel to build AUR packages.".into()
+        }
+        Error::Missing(program)
+            if !program.is_empty() && program.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) =>
+        {
+            format!("Install {program} and try again.")
+        }
+        Error::Missing(_) => "A required program is missing.".into(),
         Error::Unsupported(why) if why.starts_with("FormalSpec installs for everybody") => {
             "Only this user has this Flatpak source. Add it for everyone or choose another source.".into()
         }
@@ -118,7 +129,17 @@ pub(crate) fn reason(error: &Error) -> String {
         {
             why.clone()
         }
-        Error::Unsupported(_) => "This source isn’t supported.".into(),
+        Error::Unsupported(why) => match why.as_str() {
+            "This source isn’t supported."
+            | "This build can’t run on this computer."
+            | "The x86 graphics extension is still missing." => why.clone(),
+            "packages of the AUR are never built as root" => "Use a regular account to build AUR packages.".into(),
+            "nothing is built: its scripts are longer than anybody can read" => {
+                "The build scripts are too long to review.".into()
+            }
+            "there is nothing to undo" => "There’s no change to undo.".into(),
+            _ => "This change isn’t available on this computer.".into(),
+        },
         Error::Failed { program, .. } if program == "Settings" => {
             "Check that you can write to the settings folder.".into()
         }

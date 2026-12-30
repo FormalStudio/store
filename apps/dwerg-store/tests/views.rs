@@ -1115,6 +1115,15 @@ fn old_formalspec_and_other_refusals_never_print_program_output(cx: &mut TestApp
         (Error::Failed { program: "fspec".into(), said: "Usage: fspec".into() }, "check the configuration"),
         (Error::Busy, "Another app"),
         (Error::Offline("Usage: flatpak".into()), "Reconnect"),
+        (Error::Missing("makepkg".into()), "Install base-devel"),
+        (Error::AuthenticationUnavailable, "polkit authentication agent"),
+        (Error::Unsupported("The x86 graphics extension is still missing.".into()), "graphics extension"),
+        (Error::Unsupported("This build can’t run on this computer.".into()), "can’t run"),
+        (Error::Unsupported("packages of the AUR are never built as root".into()), "regular account"),
+        (
+            Error::Unsupported("nothing is built: its scripts are longer than anybody can read".into()),
+            "too long to review",
+        ),
     ] {
         *engine.place_error.lock().unwrap() = Some(error);
         store.click("app-org.inkscape.Inkscape");
@@ -1473,6 +1482,80 @@ fn gallery_and_disclosures_follow_the_catalogue() {
 }
 
 #[nd::test]
+fn unavailable_flatpak_metadata_is_different_from_no_grants(cx: &mut TestApp) {
+    let mut store = StoreWindow::new(cx, false);
+    store.click("app-com.spotify.Client");
+    let received = RefCell::new(None);
+    store.wait(|event| {
+        if let News::Permissions(request, id, _) = event {
+            received.replace(Some((*request, id.clone())));
+            return true;
+        }
+        false
+    });
+    let (request, id) = received.into_inner().unwrap();
+    assert!(store.text().contains("Couldn’t read this Flatpak’s permissions"));
+    store.hear(News::Permissions(request, id.clone(), Some(vec![])));
+    assert!(store.text().contains("No extra permissions listed"));
+    store.hear(News::Permissions(
+        request,
+        id,
+        Some(vec![
+            dwerg_store::Permission::Files { location: "xdg-run/pipewire-0".into(), read_only: false },
+            dwerg_store::Permission::Files { location: "xdg-config/gtk-3.0".into(), read_only: true },
+            dwerg_store::Permission::HostCommands,
+        ]),
+    ));
+    assert!(store.text().contains("PipeWire media connection"));
+    assert!(store.text().contains("Read gtk-3.0 in your app settings"));
+    assert!(store.text().contains("Run commands outside the sandbox"));
+}
+
+#[nd::test]
+fn failed_pictures_leave_neither_a_blank_slide_nor_an_empty_viewer(cx: &mut TestApp) {
+    let mut store = StoreWindow::new(cx, false);
+    store.click("app-org.inkscape.Inkscape");
+    store.ready();
+    let failed = || nd::components::ImageFailed { error: "404".into() };
+    store.emit("shot-0", failed());
+    store.node("screenshots-page-1");
+    assert!(nd::test::by_test_id(store.cx, store.window.id(), "screenshots-page-2").is_none());
+    store.click("picture-0");
+    assert!(nd::test::by_test_id(store.cx, store.window.id(), "find").is_none());
+    store.emit("shot-1", failed());
+    store.emit("shot-2", failed());
+    for name in ["viewer", "screenshots", "picture-0", "close-picture"] {
+        assert!(nd::test::by_test_id(store.cx, store.window.id(), name).is_none());
+    }
+    store.node("install");
+}
+
+#[nd::test]
+fn suggestions_need_a_compatible_offer(cx: &mut TestApp) {
+    use dwerg_store::{AppId, Listing, Support};
+    let source = async_io::block_on(fake::store(Behaviour::default()).load());
+    let app = (**source.get(&AppId("org.inkscape.Inkscape".into())).unwrap()).clone();
+    let mut other = (**source.get(&AppId("com.spotify.Client".into())).unwrap()).clone();
+    other.categories.clone_from(&app.categories);
+    other.developer = None;
+    for offer in &mut other.offers {
+        offer.support = Support::X86Only;
+    }
+    let mut mixed = (**source.get(&AppId("org.gnome.Boxes".into())).unwrap()).clone();
+    mixed.categories.clone_from(&app.categories);
+    mixed.developer = None;
+    mixed.offers[0].support = Support::Native;
+    let listings = [app, other, mixed].into_iter().map(|app| Listing { app, aliases: vec![] }).collect();
+    let (backend, _) = support::recorded(Arc::new(Catalog::new(vec![], listings, &[])));
+    let (window, news) = open(cx, backend);
+    let mut store = StoreWindow { cx, window, news };
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    store.click("app-org.inkscape.Inkscape");
+    store.node("similar-org.gnome.Boxes");
+    assert!(nd::test::by_test_id(store.cx, store.window.id(), "similar-com.spotify.Client").is_none());
+}
+
+#[nd::test]
 fn the_source_menu_distinguishes_two_aur_packages(cx: &mut TestApp) {
     let source = async_io::block_on(fake::store(Behaviour::default()).load());
     let mut app = (**source.get(&dwerg_store::AppId("com.spotify.Client".into())).unwrap()).clone();
@@ -1524,9 +1607,18 @@ fn processor_support_shows_the_downloads_before_install(cx: &mut TestApp) {
     use dwerg_store::{Download, FexPlan, Support};
     let catalog = async_io::block_on(fake::store(Behaviour::default()).load());
     let mut app = (**catalog.get(&dwerg_store::AppId("org.inkscape.Inkscape".into())).unwrap()).clone();
+    app.offers[1].download_size = Some(160_600_000);
     app.offers[1].support = Support::Fex(Box::new(FexPlan {
         graphics: Some(Download { name: "graphics-provider".into(), size: Some(37_420_000) }),
         runtime: Some(Download { name: "org.freedesktop.Platform/x86_64/25.08".into(), size: Some(260_300_000) }),
+        extensions: vec![Download {
+            name: "org.freedesktop.Platform.GL.default/x86_64/25.08".into(),
+            size: Some(147_800_000),
+        }],
+        locales: vec![Download {
+            name: "org.freedesktop.Platform.Locale/x86_64/25.08".into(),
+            size: Some(380_100_000),
+        }],
         ..FexPlan::default()
     }));
     let catalog = Catalog::new(vec![], vec![dwerg_store::Listing { app, aliases: vec![] }], &[]);
@@ -1541,7 +1633,10 @@ fn processor_support_shows_the_downloads_before_install(cx: &mut TestApp) {
     for line in [
         "x86 only. Runs through FEX.",
         "graphics-provider (37.4 MB)",
-        "org.freedesktop.Platform/x86_64/25.08 (260.3 MB)",
+        "Total download · up to 987 MB",
+        "Default graphics 25.08 (147.8 MB)",
+        "Languages 25.08 (up to 380.1 MB)",
+        "org.freedesktop.Platform/x86_64/25.08 (up to 260.3 MB)",
         "Installs a Flatpak",
     ] {
         assert!(store.text().contains(line), "{}", store.text());
@@ -1579,4 +1674,50 @@ fn processor_support_excludes_incompatible_updates(cx: &mut TestApp) {
     store.click("update-all");
     store.finished();
     assert_eq!(*spec.calls.lock().unwrap(), ["update libexample01", "update libexample02"]);
+}
+
+#[nd::test]
+fn processor_review_system_updates_are_ready_before_aur_recipes(cx: &mut TestApp) {
+    let mut machine = support::packages(2);
+    machine[1].id.source = dwerg_store::SourceId::Aur;
+    let (backend, _) = support::recorded(Arc::new(Catalog::new(vec![], vec![], &machine)));
+    let (window, news) = open(cx, backend);
+    let mut store = StoreWindow { cx, window, news };
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    store.emit("pages", SelectChanged { index: 2 });
+    store.wait(|n| matches!(n, News::Availability(..)));
+    assert!(store.node("update-system").enabled);
+    assert!(!store.node(&format!("apply-{}", machine[1].id)).enabled);
+    store.ready();
+    assert!(store.node("update-all").enabled);
+}
+
+#[nd::test]
+fn recheck_a_slow_aur_does_not_hold_up_the_flathub_build(cx: &mut TestApp) {
+    let catalog = async_io::block_on(fake::store(Behaviour::default()).load());
+    let mut app = (**catalog.get(&dwerg_store::AppId("com.spotify.Client".into())).unwrap()).clone();
+    assert_eq!(app.offers[1].id.source, dwerg_store::SourceId::Aur);
+    for offer in &mut app.offers {
+        offer.support = dwerg_store::Support::Native;
+        offer.installed = None;
+    }
+    let catalog = Catalog::new(
+        vec![dwerg_store::SourceInfo { id: dwerg_store::SourceId::Aur, name: "AUR".into() }],
+        vec![dwerg_store::Listing { app, aliases: vec![] }],
+        &[],
+    );
+    let (backend, spec) = support::with_spec(Arc::new(catalog), false);
+    spec.slow_aur.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (window, news) = open(cx, backend);
+    let mut store = StoreWindow { cx, window, news };
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    store.click("feature");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        if let Ok(news) = store.news.try_recv() {
+            store.hear(news);
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    assert!(store.node("install").enabled, "{}", store.text());
 }

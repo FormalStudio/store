@@ -11,6 +11,9 @@ pub enum Error {
     /// The user did not give a password, or may not change this machine.
     #[error("not authorized to change the system")]
     Denied,
+    /// pkexec could not ask the user before the helper began.
+    #[error("could not request authentication")]
+    AuthenticationUnavailable,
     /// A server could not be reached.
     #[error("no connection: {0}")]
     Offline(String),

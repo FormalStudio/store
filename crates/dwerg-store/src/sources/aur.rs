@@ -112,6 +112,28 @@ impl Aur {
         Ok(packages.filter(|package| repositories.get(&package.name).is_none()).collect())
     }
 
+    fn recipe_support(&self, offer: &Offer) -> crate::Support {
+        let name = offer.id.name();
+        let base = match &offer.aur {
+            Some(info) => info.base.clone(),
+            None => {
+                let info = self.info(&[name]).unwrap_or_default().into_iter().find(|info| info.name == name);
+                let Some(info) = info else { return crate::Support::Unknown };
+                info.package_base
+            }
+        };
+        if !is_name(&base) {
+            return crate::Support::Unknown;
+        }
+        let Ok(mut url) = Url::parse(&format!("{}/cgit/aur.git/plain/.SRCINFO", self.hardware.environment.aur)) else {
+            return crate::Support::Unknown;
+        };
+        url.query_pairs_mut().append_pair("h", &base);
+        let Ok(bytes) = web::get(url.as_str(), 1 << 20) else { return crate::Support::Unknown };
+        let Ok(text) = std::str::from_utf8(&bytes) else { return crate::Support::Unknown };
+        self.hardware.support(&SourceId::Aur, &architectures(text, &base, name))
+    }
+
     fn file(&self) -> std::path::PathBuf {
         self.hardware.environment.cache.join("aur.json")
     }
@@ -156,25 +178,10 @@ fn listing(info: Info) -> Listing {
 
 impl Source for Aur {
     fn support(&self, offer: &Offer, _reach: Reach) -> crate::Support {
-        let name = offer.id.name();
-        let base = match &offer.aur {
-            Some(info) => info.base.clone(),
-            None => {
-                let info = self.info(&[name]).unwrap_or_default().into_iter().find(|info| info.name == name);
-                let Some(info) = info else { return crate::Support::Unknown };
-                info.package_base
-            }
-        };
-        if !is_name(&base) {
-            return crate::Support::Unknown;
+        if offer.installed.as_ref().is_some_and(|it| !it.update) && offer.support != crate::Support::Unknown {
+            return offer.support.clone();
         }
-        let Ok(mut url) = Url::parse(&format!("{}/cgit/aur.git/plain/.SRCINFO", self.hardware.environment.aur)) else {
-            return crate::Support::Unknown;
-        };
-        url.query_pairs_mut().append_pair("h", &base);
-        let Ok(bytes) = web::get(url.as_str(), 1 << 20) else { return crate::Support::Unknown };
-        let Ok(text) = std::str::from_utf8(&bytes) else { return crate::Support::Unknown };
-        self.hardware.support(&SourceId::Aur, &architectures(text, &base, name))
+        self.recipe_support(offer)
     }
 
     fn info(&self) -> Vec<SourceInfo> {
@@ -184,7 +191,15 @@ impl Source for Aur {
     fn list(&self) -> Result<Vec<Listing>, Error> {
         let known = self.known();
         let foreign = self.foreign()?;
-        Ok(foreign.iter().filter_map(|package| known.get(&package.name)).cloned().map(listing).collect())
+        Ok(foreign
+            .iter()
+            .filter_map(|package| {
+                let mut found = listing(known.get(&package.name)?.clone());
+                // An installed archive has pacman's PACKAGECARCH, which can differ from the recipe's CARCH.
+                found.app.offers[0].support = self.hardware.support(&SourceId::Distro, &[&package.architecture]);
+                Some(found)
+            })
+            .collect())
     }
 
     fn has(&self, id: &SourceId) -> bool {

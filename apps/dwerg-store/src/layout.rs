@@ -7,14 +7,15 @@ use crate::jpeg_xl;
 pub(crate) struct Layout {
     pub narrow: bool,
     pub width: f32,
-    margin: f32,
+    pub margin: f32,
 }
 
 impl Layout {
-    pub fn new(viewport: f32) -> Self {
+    pub fn new(viewport: f32, cap: f32) -> Self {
         let narrow = viewport < 660.;
         let margin = if narrow { 16. } else { 32. };
-        Self { narrow, width: (viewport - margin * 2.).clamp(0., 896.), margin }
+        let width = (viewport - margin * 2.).clamp(0., cap);
+        Self { narrow, width, margin: (viewport - width) / 2. }
     }
 }
 
@@ -134,16 +135,31 @@ pub(crate) fn identity(app: &Entry, large: bool, cx: &App) -> Div {
     h_flex().items_center().gap(px(14.)).child(art).child(words)
 }
 
-pub(crate) fn picture(shot: &Screenshot, name: &str, width: f32, height: f32) -> Option<AnyElement> {
-    let source = shot.at_least((width * 2.) as u32)?;
-    let alt = shot.caption.clone().unwrap_or_else(|| format!("{name} screenshot"));
-    // Both sides must be definite or GPUI uses the picture's natural aspect for the placeholder.
-    let (w, h) = if source.width > 0 && source.height > 0 {
+pub(crate) fn picture_size(source: &dwerg_store::Image, width: f32, height: f32) -> (f32, f32) {
+    if source.width > 0 && source.height > 0 {
         let aspect = source.width as f32 / source.height as f32;
         (width.min(height * aspect), height.min(width / aspect))
     } else {
         (width, height)
-    };
+    }
+}
+
+pub(crate) fn picture(shot: &Screenshot, name: &str, width: f32, height: f32) -> Option<nd::components::Image> {
+    picture_at(shot, name, width, height, 2.)
+}
+
+pub(crate) fn picture_at(
+    shot: &Screenshot,
+    name: &str,
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> Option<nd::components::Image> {
+    let (display_width, _) = picture_size(shot.images.first()?, width, height);
+    let source = shot.at_least((display_width * scale).ceil() as u32)?;
+    let alt = shot.caption.clone().unwrap_or_else(|| format!("{name} screenshot"));
+    // Both sides must be definite or GPUI uses the picture's natural aspect for the placeholder.
+    let (w, h) = picture_size(source, width, height);
     Some(
         image(ImageSource::url(source.url.clone()))
             .alt(alt)
@@ -152,8 +168,7 @@ pub(crate) fn picture(shot: &Screenshot, name: &str, width: f32, height: f32) ->
             .w(px(w))
             .h(px(h))
             .flex_none()
-            .rounded(px(10.))
-            .into_any_element(),
+            .rounded(px(10.)),
     )
 }
 

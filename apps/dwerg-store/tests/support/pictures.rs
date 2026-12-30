@@ -55,12 +55,17 @@ impl Pictures {
             })
         };
         let url = format!("http://{}/{at}", self.address);
+        Self::decode(&url, 16., 16., 1.);
+        url
+    }
+
+    // A cached download still needs a decode for each display size.
+    pub fn decode(url: &str, width: f32, height: f32, scale: f32) {
         let (tell, told) = mpsc::channel();
-        let request = DecodeRequest::at(ImageSource::url(url.clone()), 16., 16., 1., ImageFit::Contain);
+        let request = DecodeRequest::at(ImageSource::url(url.to_owned()), width, height, scale, ImageFit::Contain);
         ImagePipeline::global().load(request, move |result| drop(tell.send(result.map(drop))));
         let result = told.recv_timeout(Duration::from_secs(60)).unwrap();
-        assert!(result.is_ok(), "{}: {result:?}", file.display());
-        url
+        assert!(result.is_ok(), "{url}: {result:?}");
     }
 }
 

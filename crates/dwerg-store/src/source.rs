@@ -59,8 +59,8 @@ pub trait Source: Send + Sync {
     }
 
     /// Access requested by this version of a Flatpak, if its metadata is available.
-    fn permissions(&self, _offer: &crate::Offer) -> Vec<crate::Permission> {
-        Vec::new()
+    fn permissions(&self, _offer: &crate::Offer) -> Option<Vec<crate::Permission>> {
+        None
     }
 
     /// Additional metadata for a single offer, fetched only when deciding what to install.
@@ -104,7 +104,7 @@ impl<T: Source + ?Sized> Source for std::sync::Arc<T> {
         (**self).has(id)
     }
 
-    fn permissions(&self, offer: &crate::Offer) -> Vec<crate::Permission> {
+    fn permissions(&self, offer: &crate::Offer) -> Option<Vec<crate::Permission>> {
         (**self).permissions(offer)
     }
 

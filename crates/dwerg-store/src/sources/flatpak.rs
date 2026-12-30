@@ -2,15 +2,15 @@
 //! asks `flatpak` for the rest.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
 
 use crate::{
-    App, AppId, Download, Environment, Error, FexPlan, Installed, Inventory, Kind, Listing, Offer, OfferId, OnMachine,
-    Reach, RemoteId, Source, SourceId, SourceInfo, Support,
+    Download, Environment, Error, FexPlan, Installed, Inventory, Kind, Listing, Offer, OfferId, OnMachine, Reach,
+    RemoteId, Source, SourceId, SourceInfo, Support,
     appstream::{self, Component, Icons},
 };
 
@@ -36,8 +36,6 @@ type Read = (std::time::SystemTime, Arc<Vec<Component>>);
 /// What Flatpak itself knows of an app in a remote.
 #[derive(Default)]
 struct Facts {
-    name: String,
-    description: String,
     version: Option<String>,
     download_size: Option<u64>,
     installed_size: Option<u64>,
@@ -147,83 +145,61 @@ impl Flatpak {
         let native = self.hardware.environment.arch.as_str();
         let other = match native {
             "aarch64" => Some("x86_64"),
-            "x86_64" => Some("aarch64"),
             _ => None,
         };
         std::iter::once(native).chain(other)
     }
 
     fn facts(&self, remote: &Remote, arch: &str) -> Result<BTreeMap<String, Facts>, Error> {
-        let columns = "--columns=ref,version,download-size,installed-size,name,description";
+        let columns = "--columns=ref,version,download-size,installed-size";
         let arguments =
-            ["remote-ls", option(remote.reach), "--app", "--cached", &format!("--arch={arch}"), columns, &remote.name];
+            ["remote-ls", option(remote.reach), "--cached", &format!("--arch={arch}"), columns, &remote.name];
         let said = self.hardware.environment.ask("flatpak", &arguments)?;
         let facts = said.lines().filter_map(|line| {
             let mut cells = line.split('\t');
             let id = whole(cells.next()?, true)?;
-            if !id.starts_with("app/") || id.split('/').nth(2) != Some(arch) {
+            if id.split('/').nth(2) != Some(arch) {
                 return None;
             }
             let version = cells.next().filter(|version| !version.is_empty()).map(str::to_owned);
             let (download_size, installed_size) = (cells.next().and_then(size), cells.next().and_then(size));
-            let name = cells.next().unwrap_or_default().to_owned();
-            let description = cells.next().unwrap_or_default().to_owned();
-            Some((id, Facts { version, download_size, installed_size, name, description }))
+            Some((id, Facts { version, download_size, installed_size }))
         });
         Ok(facts.collect())
     }
 
     fn listings(&self, remote: &Remote) -> Result<Vec<Listing>, Error> {
         let mut listings = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut native_refs = HashSet::new();
         let native = self.hardware.environment.arch.as_str();
         for arch in self.architectures() {
             let components = self.catalog(remote, arch).map(|folder| self.components(&folder)).transpose();
             let components =
                 if arch == native { components? } else { components.unwrap_or_default() }.unwrap_or_default();
-            let descriptions: HashMap<_, _> = components
-                .iter()
-                .filter_map(|component| {
-                    let reference = component
-                        .bundle
-                        .as_deref()
-                        .filter(|r| is_whole(r) && r.starts_with("app/") && r.split('/').nth(2) == Some(arch))?;
-                    Some((reference, component))
-                })
-                .collect();
             let answer = self.facts(remote, arch);
             let missing = answer.is_err();
             let mut facts = answer.unwrap_or_default();
-            if missing && arch == native {
-                for reference in descriptions.keys() {
-                    facts.entry((*reference).to_owned()).or_default();
-                }
+            if arch == native {
+                native_refs.extend(facts.keys().cloned());
             }
-            for (reference, fact) in facts {
-                let mut parts = reference.split('/');
-                let (Some(id), Some(branch)) = (parts.nth(1), parts.nth(1)) else { continue };
-                if !seen.insert((id.to_owned(), branch.to_owned())) {
+            // AppStream distinguishes installable components from build inputs in the summary.
+            for component in components.iter() {
+                let Some(reference) =
+                    component.bundle.as_deref().filter(|r| is_whole(r) && r.split('/').nth(2) == Some(arch))
+                else {
+                    continue;
+                };
+                if arch != native
+                    && (native_refs.contains(&reference.replace("/x86_64/", "/aarch64/"))
+                        || !facts.contains_key(reference))
+                {
                     continue;
                 }
-                let description = descriptions.get(reference.as_str());
-                let (mut app, aliases) = match description {
-                    Some(component) => (component.app.clone(), component.aliases.clone()),
-                    None => {
-                        let name = if fact.name.is_empty() || id.rsplit('.').next() == Some(fact.name.as_str()) {
-                            id.to_owned()
-                        } else {
-                            fact.name
-                        };
-                        let app = App {
-                            id: AppId(id.into()),
-                            name,
-                            summary: fact.description,
-                            kind: Kind::Desktop,
-                            ..App::default()
-                        };
-                        (app, Vec::new())
-                    }
-                };
+                if arch == native && !missing && reference.starts_with("app/") && !facts.contains_key(reference) {
+                    continue;
+                }
+                let fact = facts.remove(reference).unwrap_or_default();
+                let mut app = component.app.clone();
                 let source = SourceId::Flatpak(remote.id());
                 let support = match self.hardware.support(&source, &[arch]) {
                     // Runtime and sandbox checks need the selected installation.
@@ -232,7 +208,7 @@ impl Flatpak {
                 };
                 app.offers.push(Offer {
                     support,
-                    id: OfferId { source, reference },
+                    id: OfferId { source, reference: reference.to_owned() },
                     source_name: remote.title.clone(),
                     installation: None,
                     repository: None,
@@ -241,9 +217,9 @@ impl Flatpak {
                     installed_size: fact.installed_size,
                     installed: None,
                     aur: None,
-                    verified: description.is_some_and(|component| component.verified) && remote.is_flathub(),
+                    verified: component.verified && remote.is_flathub(),
                 });
-                listings.push(Listing { app, aliases });
+                listings.push(Listing { app, aliases: component.aliases.clone() });
             }
             // Without the native summary there is no evidence that a foreign build is the only one.
             if missing {
@@ -331,7 +307,7 @@ fn whole(reference: &str, is_app: bool) -> Option<String> {
     is_whole(&whole).then_some(whole)
 }
 
-/// Access a Flatpak asks for in its Context section.
+/// Access a Flatpak asks for in its metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Permission {
     /// Internet and local network.
@@ -348,6 +324,29 @@ pub enum Permission {
     Input,
     /// Printing through CUPS.
     Printing,
+    /// Authentication through the SSH agent.
+    Ssh,
+    /// Signing and decryption through the GnuPG agent.
+    Gpg,
+    /// Smart card readers.
+    SmartCards,
+    /// Hardware virtualisation.
+    Kvm,
+    /// Direct USB access.
+    Usb,
+    /// Bluetooth sockets.
+    Bluetooth,
+    /// Execution outside the sandbox through the Flatpak service.
+    HostCommands,
+    /// A named service on one of the two message buses.
+    Service {
+        /// The system bus rather than the user's session.
+        system: bool,
+        /// D-Bus service name or wildcard.
+        name: String,
+        /// May register this name as its own.
+        own: bool,
+    },
     /// Unfiltered session bus.
     SessionBus,
     /// Unfiltered system bus.
@@ -361,12 +360,16 @@ pub enum Permission {
     },
 }
 
-fn permissions(metadata: String) -> Vec<Permission> {
+fn permissions(metadata: String) -> Option<Vec<Permission>> {
     use Permission::*;
     let mut ini = configparser::ini::Ini::new_cs();
     ini.set_comment_symbols(&['#']);
-    if ini.read(metadata).is_err() {
-        return Vec::new();
+    let sections = ini.read(metadata).ok()?;
+    if !["Application", "Context", "System Bus Policy", "Session Bus Policy"]
+        .iter()
+        .any(|key| sections.contains_key(*key))
+    {
+        return None;
     }
     let field = |key| ini.get("Context", key).unwrap_or_default();
     let mut access = Vec::new();
@@ -379,11 +382,15 @@ fn permissions(metadata: String) -> Vec<Permission> {
                 ("x11", X11),
                 ("fallback-x11", X11),
                 ("cups", Printing),
+                ("ssh-auth", Ssh),
+                ("gpg-agent", Gpg),
+                ("pcsc", SmartCards),
                 ("session-bus", SessionBus),
                 ("system-bus", SystemBus),
             ],
         ),
-        ("devices", vec![("all", Devices), ("dri", Graphics), ("input", Input)]),
+        ("devices", vec![("all", Devices), ("dri", Graphics), ("input", Input), ("kvm", Kvm), ("usb", Usb)]),
+        ("features", vec![("bluetooth", Bluetooth)]),
     ] {
         let grants = field(column);
         for (key, permission) in entries {
@@ -396,80 +403,193 @@ fn permissions(metadata: String) -> Vec<Permission> {
         let (location, mode) = grant.rsplit_once(':').unwrap_or((grant, "rw"));
         access.push(Files { location: location.to_owned(), read_only: mode == "ro" });
     }
-    access
+    for (section, system) in [("Session Bus Policy", false), ("System Bus Policy", true)] {
+        let Some(policy) = sections.get(section) else { continue };
+        let mut services = policy.iter().collect::<Vec<_>>();
+        services.sort_by_key(|(name, _)| *name);
+        for (name, value) in services {
+            let Some(mode @ ("talk" | "own")) = value.as_deref() else { continue };
+            if !system
+                && (name == "org.freedesktop.Flatpak"
+                    || name.strip_suffix(".*").is_some_and(|prefix| {
+                        "org.freedesktop.Flatpak".strip_prefix(prefix).is_some_and(|tail| tail.starts_with('.'))
+                    }))
+            {
+                if !access.contains(&HostCommands) {
+                    access.push(HostCommands);
+                }
+            } else {
+                access.push(Service { system, name: name.clone(), own: mode == "own" });
+            }
+        }
+    }
+    Some(access)
 }
 
-fn graphics_branches(metadata: &str) -> Vec<&str> {
-    let section = metadata.lines().skip_while(|line| line.trim() != "[Extension org.freedesktop.Platform.GL]").skip(1);
-    section
-        .take_while(|line| !line.starts_with('['))
-        .filter_map(|line| line.split_once('='))
-        .find(|(key, _)| key.trim() == "versions")
-        .map_or_else(Vec::new, |(_, value)| value.trim().split(';').collect())
+fn extensions(metadata: &str) -> impl Iterator<Item = (&str, HashMap<&str, &str>)> {
+    metadata.split("\n[").filter_map(|section| {
+        let mut lines = section.lines();
+        let name = lines.next()?.trim_start_matches('[').strip_prefix("Extension ")?.strip_suffix(']')?;
+        let fields = lines.filter_map(|line| line.split_once('=')).map(|(k, v)| (k.trim(), v.trim())).collect();
+        Some((name, fields))
+    })
 }
 
 impl Flatpak {
     fn plan(&self, offer: &Offer, remote: &RemoteId, reach: Reach) -> Result<FexPlan, Support> {
         let env = &self.hardware.environment;
         let provider = self.hardware.graphics()?;
-        let installation = option(reach);
+        // FormalSpec can add Flathub for the machine when only the user has its metadata.
+        let installation = if reach != remote.reach
+            && remote.name == "flathub"
+            && !self.sources().unwrap_or_default().iter().any(|r| r.name == remote.name && r.reach == reach)
+        {
+            option(remote.reach)
+        } else {
+            option(reach)
+        };
         let ask = |args: &[&str]| env.ask("flatpak", args).map_err(|_| Support::MissingRuntime);
         let runtime = ask(&["remote-info", installation, "--show-runtime", &remote.name, &offer.id.reference])?;
         let reference = whole(runtime.trim(), false)
             .filter(|r| r.starts_with("runtime/") && r.split('/').nth(2) == Some("x86_64"))
             .ok_or(Support::MissingRuntime)?;
-        let installed = ask(&["list", "--runtime", "--arch=x86_64", "--columns=ref,installation"])?;
-        let has = |name: &str| {
-            installed.lines().any(|line| {
-                let Some((id, scope)) = line.split_once('\t') else { return false };
-                (scope == "system" || (reach == Reach::User && scope == "user"))
-                    && whole(id, false).as_deref() == Some(name)
+        let installed = ask(&["list", "--runtime", "--all", "--arch=x86_64", "--columns=ref,installation"])?;
+        let installed = installed
+            .lines()
+            .filter_map(|line| {
+                let (id, scope) = line.split_once('\t')?;
+                match scope {
+                    "system" => whole(id, false),
+                    "user" if reach == Reach::User => whole(id, false),
+                    _ => None,
+                }
             })
-        };
-        let mut plan = FexPlan::default();
-        if !has(&reference) {
-            let sizes = ask(&[
+            .collect::<HashSet<_>>();
+        let updates = if installation == option(reach) && !installed.is_empty() {
+            ask(&[
                 "remote-ls",
                 installation,
                 "--cached",
                 "--runtime",
+                "--updates",
+                "--all",
                 "--arch=x86_64",
-                "--columns=ref,download-size",
+                "--columns=ref",
                 &remote.name,
-            ])?;
-            let bytes = sizes
-                .lines()
-                .find_map(|line| {
-                    let (id, value) = line.split_once('\t')?;
-                    (id == reference).then(|| size(value))
-                })
-                .ok_or(Support::MissingRuntime)?;
-            plan.runtime = Some(Download { name: runtime.trim().to_owned(), size: bytes });
+            ])?
+            .lines()
+            .filter_map(|id| whole(id, false))
+            .collect::<HashSet<_>>()
+        } else {
+            HashSet::new()
+        };
+        let needs = |name: &str| !installed.contains(name) || updates.contains(name);
+        let mut plan = FexPlan::default();
+        let sizes = ask(&[
+            "remote-ls",
+            installation,
+            "--cached",
+            "--runtime",
+            "--all",
+            "--arch=x86_64",
+            "--columns=ref,download-size",
+            &remote.name,
+        ])?;
+        let mut available = sizes
+            .lines()
+            .filter_map(|line| {
+                let (id, value) = line.split_once('\t')?;
+                let reference = whole(id, false)?;
+                needs(&reference).then(|| (reference, size(value)))
+            })
+            .collect::<HashMap<_, _>>();
+        if needs(&reference) {
+            let size = available.remove(&reference).ok_or(Support::MissingRuntime)?;
+            plan.runtime = Some(Download { name: runtime.trim().to_owned(), size });
+        }
+        let drivers = ask(&["--gl-drivers"]).map_err(|_| Support::MissingGraphics)?;
+        let theme = std::cell::LazyCell::new(|| {
+            env.ask("gsettings", &["get", "org.gnome.desktop.interface", "gtk-theme"]).unwrap_or_default()
+        });
+        let desktops = std::cell::LazyCell::new(|| env.ask("printenv", &["XDG_CURRENT_DESKTOP"]).unwrap_or_default());
+        for parent in [&reference, &offer.id.reference] {
+            let metadata = ask(&["remote-info", installation, "--show-metadata", &remote.name, parent])?;
+            let branch = parent.rsplit('/').next().ok_or(Support::MissingRuntime)?;
+            for (name, fields) in extensions(&metadata) {
+                let versions = fields.get("versions").or_else(|| fields.get("version")).copied().unwrap_or(branch);
+                if parent == &reference
+                    && let Some(provider) = provider
+                    && name == "org.freedesktop.Platform.GL"
+                {
+                    plan.branch =
+                        versions.split(';').find(|version| provider.branches.contains(version)).map(str::to_owned);
+                }
+                let name = name.split('@').next().unwrap_or(name);
+                let mut names = Vec::new();
+                if let Some(conditions) = fields.get("download-if") {
+                    for condition in conditions.split(';') {
+                        match condition {
+                            "active-gl-driver" => {
+                                names.extend(drivers.lines().map(|driver| format!("{name}.{driver}")))
+                            }
+                            "active-gtk-theme" => {
+                                let theme = theme.trim().trim_matches('\'');
+                                if !theme.is_empty() {
+                                    names.push(format!("{name}.{theme}"));
+                                }
+                            }
+                            _ if condition.strip_prefix("on-xdg-desktop-").is_some_and(|wanted| {
+                                desktops.trim().split(':').any(|value| value.eq_ignore_ascii_case(wanted))
+                            }) =>
+                            {
+                                names.push(name.to_owned())
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if fields.get("no-autodownload") != Some(&"true") {
+                    names.push(name.to_owned());
+                }
+                for id in names {
+                    for version in versions.split(';') {
+                        let name = format!("{id}/x86_64/{version}");
+                        if let Some(size) = available.remove(&format!("runtime/{name}")) {
+                            let list = if id.ends_with(".Locale") || fields.get("locale-subset") == Some(&"true") {
+                                &mut plan.locales
+                            } else {
+                                &mut plan.extensions
+                            };
+                            list.push(Download { name, size });
+                        }
+                    }
+                }
+            }
         }
         let Some(provider) = provider else { return Ok(plan) };
-        let metadata = ask(&["remote-info", installation, "--show-metadata", &remote.name, &reference])?;
-        let branches = graphics_branches(&metadata);
-        let branch =
-            branches.iter().find(|branch| provider.branches.contains(branch)).ok_or(Support::MissingGraphics)?;
-        plan.branch = Some((*branch).to_owned());
-        if !has(&format!("runtime/{}/x86_64/{branch}", provider.extension)) {
+        let branch = plan.branch.as_deref().ok_or(Support::MissingGraphics)?;
+        if !installed.contains(&format!("runtime/{}/x86_64/{branch}", provider.extension)) {
             let repositories = self.alpm.repositories().map_err(|_| Support::MissingGraphics)?;
             let package = repositories.providing(provider.package).ok_or(Support::MissingGraphics)?;
             let installed = self.alpm.local().map_err(|_| Support::MissingGraphics)?;
             if !matches!(
                 self.hardware.support(&SourceId::Distro, &[&package.architecture]),
-                Support::Arm | Support::AppleSilicon
+                Support::Arm | Support::AppleSilicon | Support::Unspecified
             ) || installed.iter().any(|p| p.satisfies(provider.package) || p.name == package.name)
             {
                 return Err(Support::MissingGraphics);
             }
             plan.graphics = Some(Download { name: package.name.clone(), size: package.download_size });
-            for dependency in &package.depends {
+            let mut included = HashSet::from([&package.name]);
+            let mut pending = package.depends.iter().collect::<Vec<_>>();
+            while let Some(dependency) = pending.pop() {
                 if installed.iter().any(|p| p.satisfies(dependency)) {
                     continue;
                 }
                 let required = repositories.providing(dependency).ok_or(Support::MissingGraphics)?;
-                plan.dependencies.push(Download { name: required.name.clone(), size: required.download_size });
+                if included.insert(&required.name) {
+                    plan.dependencies.push(Download { name: required.name.clone(), size: required.download_size });
+                    pending.extend(&required.depends);
+                }
             }
         }
         Ok(plan)
@@ -477,11 +597,11 @@ impl Flatpak {
 }
 
 impl Source for Flatpak {
-    fn permissions(&self, offer: &Offer) -> Vec<Permission> {
-        let SourceId::Flatpak(remote) = &offer.id.source else { return Vec::new() };
+    fn permissions(&self, offer: &Offer) -> Option<Vec<Permission>> {
+        let SourceId::Flatpak(remote) = &offer.id.source else { return None };
         let reference = &offer.id.reference;
         if !is_whole(reference) || !is_word(&remote.name) {
-            return Vec::new();
+            return None;
         }
         let reach = option(remote.reach);
         let env = &self.hardware.environment;
@@ -490,7 +610,7 @@ impl Source for Flatpak {
         } else {
             env.ask("flatpak", &["remote-info", reach, "--cached", "--show-metadata", &remote.name, reference])
         };
-        metadata.map(permissions).unwrap_or_default()
+        metadata.ok().and_then(permissions)
     }
 
     fn support(&self, offer: &Offer, reach: Reach) -> Support {
@@ -504,6 +624,7 @@ impl Source for Flatpak {
             return Support::Unknown;
         }
         match self.hardware.support(&offer.id.source, &[arch]) {
+            Support::Fex(_) if offer.id.reference.starts_with("runtime/") => Support::X86Only,
             Support::Fex(_) => {
                 self.plan(offer, remote, reach).map_or_else(|reason| reason, |plan| Support::Fex(Box::new(plan)))
             }
@@ -595,6 +716,7 @@ impl Source for Flatpak {
     }
 
     fn refresh(&self) -> Result<(), Error> {
+        self.hardware.refresh();
         let mut failure = None;
         for remote in self.sources()? {
             for arch in self.architectures() {

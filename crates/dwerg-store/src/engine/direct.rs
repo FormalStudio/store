@@ -111,7 +111,8 @@ impl Direct {
             Some(0) => Ok(()),
             _ if refused.is_some() => refused.map_or(Ok(()), Err),
             // Those of pkexec: no to the question, and nobody there who could ask it.
-            Some(126 | 127) if !reading.began => Err(Error::Denied),
+            Some(126) if !reading.began => Err(Error::Denied),
+            Some(127) if !reading.began => Err(Error::AuthenticationUnavailable),
             _ => Err(reading.error()),
         }
     }
