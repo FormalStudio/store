@@ -1100,3 +1100,30 @@ fn pictures() {
     }
     assert!(different.is_empty(), "Store pictures differ in {}: {different:?}", folder.display());
 }
+
+/// The compositor tests launch this test binary in an isolated Wayland session.
+#[test]
+#[ignore = "requires dwerg-test's obstruction fixture"]
+fn review_window() -> nd::Result<()> {
+    let barrier = std::path::PathBuf::from(std::env::var_os("DWERG_REVIEW_BARRIER").unwrap());
+    Application::new(nd::manifest!()).run(move |cx| {
+        let (send, news) = async_channel::unbounded();
+        let catalog = async_io::block_on(dwerg_store::fake::store(Default::default()).load());
+        let (store, engine) = support::recorded(catalog.clone());
+        let mut second = support::built();
+        second.package = "second-package".into();
+        *engine.review_barrier.lock().unwrap() = Some(barrier);
+        *engine.questions.lock().unwrap() =
+            vec![Question::Built(vec![support::built()]), Question::Built(vec![second])];
+        let window = start(cx, store, 1040., 760., send);
+        let view = window.root().clone();
+        let begin = view.clone();
+        nd::system::spawn(async { async_io::Timer::after(Duration::from_millis(1500)).await }, move |_, cx| {
+            begin.update(cx, |view, cx| {
+                let spotify = catalog.get(&AppId("com.spotify.Client".into())).unwrap();
+                view.begin(Change::Install(spotify.name.clone(), spotify.offers[1].clone()), cx);
+            });
+        });
+        follow(view, news);
+    })
+}

@@ -1788,7 +1788,7 @@ fn recheck_a_slow_aur_does_not_hold_up_the_flathub_build(cx: &mut TestApp) {
     let (window, news) = open(cx, backend);
     let mut store = StoreWindow { cx, window, news };
     store.wait(|n| matches!(n, News::Loaded(_)));
-    store.click("feature");
+    store.click("app-com.spotify.Client");
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(2) {
         if let Ok(news) = store.news.try_recv() {

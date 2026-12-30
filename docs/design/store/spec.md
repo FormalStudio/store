@@ -138,9 +138,16 @@ Native controls use the desktop motion setting. Pictures stay still even with mo
 * **Answering a transaction question.** Focus Cancel each time. It works immediately.
   Keep Build and install or Install disabled until the question has been visible in
   the active window for 500 ms. Start when the first frame showing the question reaches
-  the screen. If the window loses focus or becomes hidden, disable approval and discard
-  unfinished presses. Start the full delay again when the question returns to view in
-  the active window. Use the usual disabled style without a countdown. Reduced motion
+  the screen. Losing activation, visibility or keyboard focus invalidates approval,
+  including a press in progress. A press on Cancel can still decline the same question.
+  On Dwerg, wait for an unobstructed frame on every display showing the window.
+  Overlapping windows, popups, compositor decorations and overlays can interrupt
+  approval even when they leave the keyboard with Store. Transparent overlays count
+  too. Explain how to uncover Store beside the buttons. Start the full delay again
+  when the question returns to view.
+  On desktops without dwerg-obstruction-v1, including older Dwerg sessions, Store
+  cannot detect a cover that leaves visibility and focus unchanged. On seats without
+  a keyboard, use activation for focus. Use the usual disabled style without a countdown. Reduced motion
   keeps the same delay with no animation.
   Approve on release only if the mouse button, finger or key went down after the delay
   on this question. Neither button accepts a press that began on another question.

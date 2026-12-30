@@ -21,6 +21,7 @@
 - [x] Keep text selection inside a slide from paging the carousel and test the keyboard focus ring on Linux.
 - [x] Publish keyboard focus and obstruction support for the Store.
 - [x] Integrate main at 99ac083 into the app page and verify fresh review taps with the new kit.
+- [x] Merge the installation review checks and URL-only catalogue pictures from main at 322ccd2.
 
 ## Explore
 
@@ -32,5 +33,5 @@
 - [x] Read installed icons from Flatpak exports or the package's desktop entry when needed.
 - [x] Check small catalogues, first start and a filled page at normal and large window sizes in both colour schemes.
 - [x] Capture the real front page with repository and Flatpak metadata.
-- [ ] Verify the merged app page and Explore together on both architectures.
+- [x] Verify the merged app page and Explore together on both architectures.
 - [x] Let horizontal shelves and the featured carousel scroll to the pane edges at every width.
