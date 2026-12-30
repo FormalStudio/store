@@ -334,14 +334,37 @@ impl Flatpak {
         let reference = whole(runtime.trim(), false)
             .filter(|r| r.starts_with("runtime/") && r.split('/').nth(2) == Some("x86_64"))
             .ok_or(Support::MissingRuntime)?;
-        let installed = ask(&["list", "--runtime", "--arch=x86_64", "--columns=ref,installation"])?;
-        let has = |name: &str| {
-            installed.lines().any(|line| {
-                let Some((id, scope)) = line.split_once('\t') else { return false };
-                (scope == "system" || (reach == Reach::User && scope == "user"))
-                    && whole(id, false).as_deref() == Some(name)
+        let installed = ask(&["list", "--runtime", "--all", "--arch=x86_64", "--columns=ref,installation"])?;
+        let installed = installed
+            .lines()
+            .filter_map(|line| {
+                let (id, scope) = line.split_once('\t')?;
+                match scope {
+                    "system" => whole(id, false),
+                    "user" if reach == Reach::User => whole(id, false),
+                    _ => None,
+                }
             })
+            .collect::<HashSet<_>>();
+        let updates = if installation == option(reach) && !installed.is_empty() {
+            ask(&[
+                "remote-ls",
+                installation,
+                "--cached",
+                "--runtime",
+                "--updates",
+                "--all",
+                "--arch=x86_64",
+                "--columns=ref",
+                &remote.name,
+            ])?
+            .lines()
+            .filter_map(|id| whole(id, false))
+            .collect::<HashSet<_>>()
+        } else {
+            HashSet::new()
         };
+        let needs = |name: &str| !installed.contains(name) || updates.contains(name);
         let mut plan = FexPlan::default();
         let sizes = ask(&[
             "remote-ls",
@@ -358,14 +381,18 @@ impl Flatpak {
             .filter_map(|line| {
                 let (id, value) = line.split_once('\t')?;
                 let reference = whole(id, false)?;
-                (!has(&reference)).then(|| (reference, size(value)))
+                needs(&reference).then(|| (reference, size(value)))
             })
             .collect::<HashMap<_, _>>();
-        if !has(&reference) {
+        if needs(&reference) {
             let size = available.remove(&reference).ok_or(Support::MissingRuntime)?;
             plan.runtime = Some(Download { name: runtime.trim().to_owned(), size });
         }
         let drivers = ask(&["--gl-drivers"]).map_err(|_| Support::MissingGraphics)?;
+        let theme = std::cell::LazyCell::new(|| {
+            env.ask("gsettings", &["get", "org.gnome.desktop.interface", "gtk-theme"]).unwrap_or_default()
+        });
+        let desktops = std::cell::LazyCell::new(|| env.ask("printenv", &["XDG_CURRENT_DESKTOP"]).unwrap_or_default());
         for parent in [&reference, &offer.id.reference] {
             let metadata = ask(&["remote-info", installation, "--show-metadata", &remote.name, parent])?;
             let branch = parent.rsplit('/').next().ok_or(Support::MissingRuntime)?;
@@ -378,16 +405,37 @@ impl Flatpak {
                     plan.branch =
                         versions.split(';').find(|version| provider.branches.contains(version)).map(str::to_owned);
                 }
-                let names = match fields.get("download-if").copied() {
-                    Some("active-gl-driver") => drivers.lines().map(|driver| format!("{name}.{driver}")).collect(),
-                    None if fields.get("no-autodownload") != Some(&"true") => vec![name.to_owned()],
-                    _ => continue,
-                };
+                let name = name.split('@').next().unwrap_or(name);
+                let mut names = Vec::new();
+                if let Some(conditions) = fields.get("download-if") {
+                    for condition in conditions.split(';') {
+                        match condition {
+                            "active-gl-driver" => {
+                                names.extend(drivers.lines().map(|driver| format!("{name}.{driver}")))
+                            }
+                            "active-gtk-theme" => {
+                                let theme = theme.trim().trim_matches('\'');
+                                if !theme.is_empty() {
+                                    names.push(format!("{name}.{theme}"));
+                                }
+                            }
+                            _ if condition.strip_prefix("on-xdg-desktop-").is_some_and(|wanted| {
+                                desktops.trim().split(':').any(|value| value.eq_ignore_ascii_case(wanted))
+                            }) =>
+                            {
+                                names.push(name.to_owned())
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if fields.get("no-autodownload") != Some(&"true") {
+                    names.push(name.to_owned());
+                }
                 for id in names {
                     for version in versions.split(';') {
                         let name = format!("{id}/x86_64/{version}");
                         if let Some(size) = available.remove(&format!("runtime/{name}")) {
-                            let list = if fields.get("locale-subset") == Some(&"true") {
+                            let list = if id.ends_with(".Locale") || fields.get("locale-subset") == Some(&"true") {
                                 &mut plan.locales
                             } else {
                                 &mut plan.extensions
@@ -400,7 +448,7 @@ impl Flatpak {
         }
         let Some(provider) = provider else { return Ok(plan) };
         let branch = plan.branch.as_deref().ok_or(Support::MissingGraphics)?;
-        if !has(&format!("runtime/{}/x86_64/{branch}", provider.extension)) {
+        if !installed.contains(&format!("runtime/{}/x86_64/{branch}", provider.extension)) {
             let repositories = self.alpm.repositories().map_err(|_| Support::MissingGraphics)?;
             let package = repositories.providing(provider.package).ok_or(Support::MissingGraphics)?;
             let installed = self.alpm.local().map_err(|_| Support::MissingGraphics)?;

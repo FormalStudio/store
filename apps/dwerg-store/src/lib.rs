@@ -288,70 +288,64 @@ impl View {
             let updates = self.page == Page::Updates;
             let recorded = self.recorded.clone();
             thread::spawn(move || {
-                let mut scopes = HashMap::new();
+                let count = offers.len();
                 let mut refused = HashMap::new();
-                let mut support = HashMap::new();
                 if updates {
                     let ids = offers.iter().map(|o| o.id.clone()).collect::<Vec<_>>();
                     refused.extend(store.update_refusals(&ids));
                 }
-                let count = offers.len();
+                let check = |batch: &[Offer], mut refused: HashMap<OfferId, Error>| {
+                    let mut scopes = HashMap::new();
+                    let mut support = HashMap::new();
+                    for offer in batch {
+                        let fact = store.support(offer);
+                        let id = offer.id.clone();
+                        if let Some(provider) = fact.graphics_package() {
+                            if updates || offer.installed.is_some() {
+                                support.insert(id.clone(), fact);
+                                refused.insert(
+                                    id,
+                                    Error::Unsupported(format!("Install {} before updating.", provider.name())),
+                                );
+                                continue;
+                            }
+                            if let Err(error) = store.scope(&provider) {
+                                refused.insert(id.clone(), error);
+                                support.insert(id, fact);
+                                continue;
+                            }
+                        }
+                        support.insert(id.clone(), fact.clone());
+                        if fact.incompatible() {
+                            if updates && let Some(reason) = details::processor_text(&fact, &id.source) {
+                                refused.insert(id, Error::Unsupported(reason.into()));
+                            }
+                        } else if !updates && offer.installed.is_none() && !recorded.contains(&id) {
+                            match store.scope(&id) {
+                                Ok(scope) => {
+                                    scopes.insert(id, scope);
+                                }
+                                Err(error) => {
+                                    refused.insert(id, error);
+                                }
+                            }
+                        }
+                    }
+                    send.send_blocking(News::Availability(request, count, refused, scopes, support)).is_ok()
+                };
                 let (recipes, others): (Vec<_>, Vec<_>) =
-                    offers.into_iter().partition(|offer| updates && offer.id.source == dwerg_store::SourceId::Aur);
-                for offer in others {
-                    let fact = store.support(&offer);
-                    let id = offer.id;
-                    if let Some(provider) = fact.graphics_package() {
-                        if updates || offer.installed.is_some() {
-                            support.insert(id.clone(), fact);
-                            refused.insert(
-                                id,
-                                Error::Unsupported(format!("Install {} before updating.", provider.name())),
-                            );
-                            continue;
-                        }
-                        if let Err(error) = store.scope(&provider) {
-                            refused.insert(id.clone(), error);
-                            support.insert(id, fact);
-                            continue;
-                        }
-                    }
-                    support.insert(id.clone(), fact.clone());
-                    if fact.incompatible() {
-                        if updates && let Some(reason) = details::processor_text(&fact, &id.source) {
-                            refused.insert(id, Error::Unsupported(reason.into()));
-                        }
-                    } else if !updates && offer.installed.is_none() && !recorded.contains(&id) {
-                        match store.scope(&id) {
-                            Ok(scope) => {
-                                scopes.insert(id, scope);
-                            }
-                            Err(error) => {
-                                refused.insert(id, error);
-                            }
-                        }
-                    }
+                    offers.into_iter().partition(|offer| offer.id.source == dwerg_store::SourceId::Aur);
+                if !check(&others, refused) {
+                    return;
                 }
-                let _ = send.send_blocking(News::Availability(request, count, refused, scopes, support));
-                // Recipe lookups can wait on the network. A slow one must not hold up the other updates.
+                // Recipe lookups can wait on the network. A slow one must not hold up the other sources.
                 thread::scope(|scope| {
                     let workers = recipes.len().min(4);
                     for lane in 0..workers {
-                        let (recipes, store, send) = (&recipes, &store, &send);
+                        let (recipes, check) = (&recipes, &check);
                         scope.spawn(move || {
                             for offer in recipes.iter().skip(lane).step_by(workers) {
-                                let fact = store.support(offer);
-                                let mut refused = HashMap::new();
-                                if fact.incompatible()
-                                    && let Some(reason) = details::processor_text(&fact, &offer.id.source)
-                                {
-                                    refused.insert(offer.id.clone(), Error::Unsupported(reason.into()));
-                                }
-                                let support = HashMap::from([(offer.id.clone(), fact)]);
-                                if send
-                                    .send_blocking(News::Availability(request, count, refused, HashMap::new(), support))
-                                    .is_err()
-                                {
+                                if !check(std::slice::from_ref(offer), HashMap::new()) {
                                     break;
                                 }
                             }

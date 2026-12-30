@@ -1412,6 +1412,7 @@ fn processor_support_shows_the_downloads_before_install(cx: &mut TestApp) {
     use dwerg_store::{Download, FexPlan, Support};
     let catalog = async_io::block_on(fake::store(Behaviour::default()).load());
     let mut app = (**catalog.get(&dwerg_store::AppId("org.inkscape.Inkscape".into())).unwrap()).clone();
+    app.offers[1].download_size = Some(160_600_000);
     app.offers[1].support = Support::Fex(Box::new(FexPlan {
         graphics: Some(Download { name: "graphics-provider".into(), size: Some(37_420_000) }),
         runtime: Some(Download { name: "org.freedesktop.Platform/x86_64/25.08".into(), size: Some(260_300_000) }),
@@ -1437,9 +1438,10 @@ fn processor_support_shows_the_downloads_before_install(cx: &mut TestApp) {
     for line in [
         "x86 only. Runs through FEX.",
         "graphics-provider (37.4 MB)",
-        "org.freedesktop.Platform.GL.default/x86_64/25.08 (147.8 MB)",
-        "org.freedesktop.Platform.Locale/x86_64/25.08 (up to 380.1 MB)",
-        "org.freedesktop.Platform/x86_64/25.08 (260.3 MB)",
+        "Total download · up to 987 MB",
+        "Default graphics 25.08 (147.8 MB)",
+        "Languages 25.08 (up to 380.1 MB)",
+        "org.freedesktop.Platform/x86_64/25.08 (up to 260.3 MB)",
         "Installs a Flatpak",
     ] {
         assert!(store.text().contains(line), "{}", store.text());
@@ -1493,4 +1495,34 @@ fn processor_review_system_updates_are_ready_before_aur_recipes(cx: &mut TestApp
     assert!(!store.node(&format!("apply-{}", machine[1].id)).enabled);
     store.ready();
     assert!(store.node("update-all").enabled);
+}
+
+#[nd::test]
+fn recheck_a_slow_aur_does_not_hold_up_the_flathub_build(cx: &mut TestApp) {
+    let catalog = async_io::block_on(fake::store(Behaviour::default()).load());
+    let mut app = (**catalog.get(&dwerg_store::AppId("com.spotify.Client".into())).unwrap()).clone();
+    assert_eq!(app.offers[1].id.source, dwerg_store::SourceId::Aur);
+    for offer in &mut app.offers {
+        offer.support = dwerg_store::Support::Native;
+        offer.installed = None;
+    }
+    let catalog = Catalog::new(
+        vec![dwerg_store::SourceInfo { id: dwerg_store::SourceId::Aur, name: "AUR".into() }],
+        vec![dwerg_store::Listing { app, aliases: vec![] }],
+        &[],
+    );
+    let (backend, spec) = support::with_spec(Arc::new(catalog), false);
+    spec.slow_aur.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (window, news) = open(cx, backend);
+    let mut store = StoreWindow { cx, window, news };
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    store.click("feature");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
+        if let Ok(news) = store.news.try_recv() {
+            store.hear(news);
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    assert!(store.node("install").enabled, "{}", store.text());
 }

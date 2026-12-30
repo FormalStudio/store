@@ -202,9 +202,15 @@ impl Processor {
                 Err(reason) => reason.clone(),
             };
         }
-        if arches.iter().all(|arch| matches!(*arch, "x86_64" | "i686" | "i386")) {
+        if *source == SourceId::Distro && self.pacman.is_empty() {
+            return Support::Unknown;
+        }
+        if self.arch == "aarch64" && arches.iter().all(|arch| matches!(*arch, "x86_64" | "i686" | "i386")) {
             Support::X86Only
-        } else if arches.iter().all(|arch| matches!(*arch, "aarch64" | "arm" | "armv7h" | "armv6h")) {
+        } else if self.arch == "x86_64"
+            && *source != SourceId::Aur
+            && arches.iter().all(|arch| matches!(*arch, "aarch64" | "arm" | "armv7h" | "armv6h"))
+        {
             Support::ArmOnly
         } else {
             Support::Unsupported
@@ -274,6 +280,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn recheck_recipes_for_another_word_size_do_not_blame_the_host_family() {
+        for (host, other) in [("aarch64", "armv7h"), ("x86_64", "i686"), ("x86_64", "aarch64")] {
+            let machine = Processor { arch: host.into(), apple: false, pacman: vec![host.into()], fex: Ok(None) };
+            assert_eq!(machine.support(&SourceId::Aur, &[other]), Support::Unsupported);
+        }
+    }
+
+    #[test]
     fn processor_support_depends_on_the_install_route() {
         for (host, apple, native) in [
             ("aarch64", true, Support::AppleSilicon),
@@ -284,7 +298,7 @@ mod tests {
                 let machine = Processor {
                     arch: host.into(),
                     apple,
-                    pacman: vec![],
+                    pacman: vec![host.into()],
                     fex: if fex { Ok(None) } else { Err(Support::MissingFex) },
                 };
                 for source in [SourceId::Distro, SourceId::Flatpak("hub".into()), SourceId::Aur] {
@@ -301,7 +315,8 @@ mod tests {
                         };
                         assert_eq!(machine.support(&source, &["x86_64"]), expected);
                     } else {
-                        assert_eq!(machine.support(&source, &["aarch64"]), Support::ArmOnly);
+                        let expected = if source == SourceId::Aur { Support::Unsupported } else { Support::ArmOnly };
+                        assert_eq!(machine.support(&source, &["aarch64"]), expected);
                     }
                 }
             }

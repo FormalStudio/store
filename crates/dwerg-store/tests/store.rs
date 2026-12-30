@@ -2773,3 +2773,127 @@ fn processor_review_user_flathub_can_describe_a_system_install() {
     let dwerg_store::Support::Fex(plan) = store.support(&paint) else { unreachable!() };
     assert_eq!(plan.runtime.as_ref().unwrap().size, Some(260_300_000));
 }
+
+const RECHECK_PLATFORMS: &[u8] = b"runtime/org.freedesktop.Platform/x86_64/25.08\t260.3 MB\nruntime/org.freedesktop.Platform.Locale/x86_64/25.08\t380.1 MB\n";
+
+/// `flatpak list` shows language packs only with `--all`.
+#[test]
+fn recheck_a_language_pack_that_is_there_is_no_download() {
+    let machine = fex_machine();
+    machine.write("platforms", RECHECK_PLATFORMS);
+    machine.write("extensions", b"[Extension org.freedesktop.Platform.GL]\nversions = 25.08;25.08-extra;1.4\nno-autodownload = true\ndownload-if = active-gl-driver\n[Extension org.freedesktop.Platform.Locale]\nlocale-subset = true\n");
+    machine.write("installed-platforms", b"org.freedesktop.Platform.GL.aurora/x86_64/25.08\tsystem\norg.freedesktop.Platform/x86_64/25.08\tsystem\norg.freedesktop.Platform.Locale/x86_64/25.08\tsystem\n");
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let support = store.support(&offer(&store, &flathub("org.example.Paint")));
+    let dwerg_store::Support::Fex(plan) = support else { unreachable!("{support:?}") };
+    assert_eq!((plan.runtime, plan.extensions, plan.locales), (None, vec![], vec![]));
+}
+
+/// The metadata of org.gnome.Platform 50 and 51 has no `locale-subset`, and Flatpak goes by the name.
+#[test]
+fn recheck_a_language_pack_without_the_key_is_still_an_upper_bound() {
+    let machine = fex_machine();
+    machine.write("platforms", RECHECK_PLATFORMS);
+    machine.write("extensions", b"[Extension org.freedesktop.Platform.GL]\nversions = 25.08;25.08-extra;1.4\nno-autodownload = true\ndownload-if = active-gl-driver\n[Extension org.freedesktop.Platform.Locale]\ndirectory = share/runtime/locale\n");
+    machine.write("installed-platforms", b"org.freedesktop.Platform.GL.aurora/x86_64/25.08\tsystem\n");
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let support = store.support(&offer(&store, &flathub("org.example.Paint")));
+    let dwerg_store::Support::Fex(plan) = support else { unreachable!("{support:?}") };
+    assert_eq!((plan.extensions.len(), plan.locales.len()), (0, 1), "{plan:?}");
+}
+
+#[test]
+fn recheck_an_installed_aur_package_built_for_x86_64_v3_runs_on_a_pc() {
+    let machine = Machine::new();
+    machine.write(
+        "root/var/lib/pacman/local/paint-bin-9-1/desc",
+        b"%NAME%\npaint-bin\n\n%VERSION%\n9-1\n\n%ARCH%\nx86_64_v3\n\n",
+    );
+    let store = machine.store();
+    block_on(store.refresh());
+    let support = store.support(&offer(&store, &aur("paint-bin")));
+    assert!(!support.incompatible(), "{support:?}");
+}
+
+#[test]
+fn recheck_what_formalspec_finds_says_nothing_of_processors_on_a_pc() {
+    let machine = Machine::new();
+    machine.write("flatpak-remotes", b"");
+    let hit = r#"{"id":"flatpak:org.example.Paint","name":"Paint","source":"flatpak","version":"1.0","icon":null,"description":"Draw","installed":false,"installable":true}"#;
+    machine.write("spec-finds", hit.as_bytes());
+    let store = machine.store_with_spec();
+    block_on(store.load());
+    let paint = found(&store, "paint", &flathub("org.example.Paint"));
+    assert_ne!(store.support(&paint), dwerg_store::Support::Unknown);
+}
+
+#[test]
+fn recheck_a_remote_only_the_user_has_is_refused_for_what_it_is() {
+    let machine = fex_machine();
+    machine.write("flatpak-remotes", b"hub\tHub\thttps://hub.example.org/\tuser\n");
+    machine.write("data/flatpak/appstream/hub/x86_64/active/appstream.xml", FLATHUB.as_bytes());
+    fs::copy(machine.path("remote-flathub"), machine.path("remote-hub")).unwrap();
+    machine.write("user-only", b"");
+    let store = arm_store(&machine, true);
+    block_on(store.load());
+    let paint = offer(&store, &flatpak("hub", Reach::User, "org.example.Paint"));
+    assert_ne!(store.support(&paint), dwerg_store::Support::MissingRuntime);
+    assert!(matches!(store.scope(&paint.id), Err(Error::Unsupported(reason)) if reason.contains("only this user")));
+}
+
+#[test]
+fn recheck_an_unavailable_pacman_configuration_is_not_a_rejection() {
+    let machine = Machine::new();
+    let pkg = "%NAME%\neditor\n\n%VERSION%\n1-1\n\n%ARCH%\nx86_64_v4\n\n";
+    machine.write("root/var/lib/pacman/sync/core.db", &gzip(&machine::archive(&[("editor-1-1/desc", pkg)])));
+    let store = machine.store();
+    block_on(store.load());
+    assert!(store.support(&offer(&store, &distro("editor"))).incompatible());
+    machine.write("no-architecture", b"");
+    let store = machine.store();
+    block_on(store.load());
+    assert!(!store.support(&offer(&store, &distro("editor"))).incompatible());
+}
+
+#[test]
+fn recheck_an_install_that_registers_fex_changes_the_next_offer() {
+    use dwerg_store::Support;
+    let machine = fex_machine();
+    machine.write("root/proc/sys/fs/binfmt_misc/status", b"disabled\n");
+    machine.write("installed-platforms", b"org.freedesktop.Platform.GL.aurora/x86_64/25.08\tsystem\n");
+    let package = "%NAME%\nfex-emu\n\n%VERSION%\n9-1\n\n%ARCH%\naarch64\n\n";
+    machine.write("root/var/lib/pacman/sync/core.db", &gzip(&machine::archive(&[("fex-emu-9-1/desc", package)])));
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let id = flathub("org.example.Paint");
+    assert_eq!(store.support(&offer(&store, &id)), Support::MissingFex);
+    machine.write("after", br#"echo enabled > "$M/root/proc/sys/fs/binfmt_misc/status""#);
+    assert_eq!(finish(&store.install(&offer(&store, &distro("fex-emu"))), true).result, Ok(()));
+    assert!(matches!(store.support(&offer(&store, &id)), Support::Fex(_)));
+    assert_ne!(offer(&store, &id).support, Support::MissingFex);
+}
+
+#[test]
+fn recheck_the_plan_includes_runtime_updates_and_matching_session_extensions() {
+    let machine = fex_machine();
+    machine.write("theme", b"'Example'\n");
+    machine.write("desktop", b"example:GNOME\n");
+    machine.write(
+        "installed-platforms",
+        b"org.freedesktop.Platform.GL.aurora/x86_64/25.08\tsystem\norg.freedesktop.Platform/x86_64/25.08\tsystem\n",
+    );
+    machine.write("platform-updates", b"runtime/org.freedesktop.Platform/x86_64/25.08\n");
+    machine.write("platforms", b"runtime/org.freedesktop.Platform/x86_64/25.08\t260.3 MB\nruntime/org.gtk.Gtk3theme.Example/x86_64/3.22\t1.1 MB\nruntime/org.gtk.Gtk3theme.Other/x86_64/3.22\t1.2 MB\nruntime/org.example.Desktop/x86_64/25.08\t3.1 MB\nruntime/org.example.Other/x86_64/25.08\t4.1 MB\n");
+    machine.write("extensions", b"[Extension org.freedesktop.Platform.GL]\nversions=25.08;1.4\n[Extension org.gtk.Gtk3theme]\nversion=3.22\nsubdirectories=true\nno-autodownload=true\ndownload-if=active-gtk-theme\n[Extension org.example.Desktop]\ndownload-if=on-xdg-desktop-kde;on-xdg-desktop-gnome\n[Extension org.example.Other]\ndownload-if=on-xdg-desktop-kde\n");
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let paint = offer(&store, &flathub("org.example.Paint"));
+    let dwerg_store::Support::Fex(plan) = store.support(&paint) else { unreachable!() };
+    assert_eq!(plan.runtime.as_ref().unwrap().size, Some(260_300_000));
+    assert_eq!(
+        plan.extensions.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+        ["org.gtk.Gtk3theme.Example/x86_64/3.22", "org.example.Desktop/x86_64/25.08",]
+    );
+}

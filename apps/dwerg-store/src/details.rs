@@ -46,6 +46,7 @@ pub(crate) fn processor_text(support: &Support, source: &SourceId) -> Option<&'s
         Support::X86Only if *source == SourceId::Aur => "x86 only. Can’t build on this computer.",
         Support::X86Only => "x86 only. Can’t run on this computer.",
         Support::ArmOnly => "ARM only. Can’t run on this computer.",
+        Support::Unsupported if *source == SourceId::Aur => "Can’t build on this computer.",
         Support::Unsupported => "Can’t run on this computer.",
         Support::Unknown => "Processor support unknown.",
     })
@@ -97,9 +98,6 @@ impl View {
         if self.recorded.contains(&offer.id) {
             return "Saved in the spec. Waiting for installation.".into();
         }
-        if self.checking {
-            return "Checking availability…".into();
-        }
         if let Some(error) = self.refused.get(&offer.id) {
             return self.refusal_reason(error);
         }
@@ -147,7 +145,7 @@ impl View {
         if offer.installed.is_none() && self.recorded.contains(&offer.id) {
             line = line.child(self.refresh_button(cx));
         } else if offer.installed.is_none() {
-            let busy = busy || self.checking || support.incompatible() || !self.scopes.contains_key(&offer.id);
+            let busy = busy || support.incompatible() || !self.scopes.contains_key(&offer.id);
             let caption = if offer.id.source == SourceId::Aur { "Review PKGBUILD" } else { "Install" };
             line = line.child(button("install", caption).accent().tab_stop(!busy).disabled(busy).on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -177,8 +175,9 @@ impl View {
         let mut actions = v_flex().gap(px(10.)).child(line);
         let missing = support.graphics_package().filter(|_| self.refused.contains_key(&offer.id));
         let status = if missing.is_some() { &Support::MissingGraphics } else { support };
+        let pending = self.checking && !self.support.contains_key(&offer.id);
         if let Some(message) = processor_text(status, &offer.id.source)
-            && !(self.checking && matches!(support, Support::Unknown | Support::Fex(_)))
+            && !(pending && matches!(support, Support::Unknown | Support::Fex(_)))
         {
             actions = actions.child(note(message, cx));
         }
@@ -199,16 +198,40 @@ impl View {
         if let Support::Fex(plan) = support
             && self.scopes.contains_key(&offer.id)
         {
-            let packages = plan.graphics.iter().chain(&plan.dependencies).map(|item| ("Graphics for everyone", item));
-            let runtimes = plan.runtime.iter().map(|item| ("Flatpak runtime", item));
-            let extensions = plan.extensions.iter().map(|item| ("Flatpak extension", item));
-            for (label, item) in packages.chain(runtimes).chain(extensions) {
-                let size = item.size.map_or_else(String::new, |bytes| format!(" ({})", size_of(bytes)));
-                actions = actions.child(note(format!("{label} · {}{size}", item.name), cx));
+            let mut extras = plan
+                .graphics
+                .iter()
+                .chain(&plan.dependencies)
+                .chain(&plan.runtime)
+                .chain(&plan.extensions)
+                .chain(&plan.locales);
+            if let Some(bytes) =
+                offer.download_size.and_then(|app| extras.try_fold(app, |sum, item| sum.checked_add(item.size?)))
+            {
+                let total = bytes.div_ceil(1_000_000);
+                actions = actions.child(note(format!("Total download · up to {total} MB"), cx));
             }
-            for item in &plan.locales {
+            for item in plan.graphics.iter().chain(&plan.dependencies) {
+                let size = item.size.map_or_else(String::new, |bytes| format!(" ({})", size_of(bytes)));
+                actions = actions.child(note(format!("Graphics for everyone · {}{size}", item.name), cx));
+            }
+            if let Some(item) = &plan.runtime {
                 let size = item.size.map_or_else(String::new, |bytes| format!(" (up to {})", size_of(bytes)));
-                actions = actions.child(note(format!("Languages · {}{size}", item.name), cx));
+                actions = actions.child(note(format!("Flatpak runtime · {}{size}", item.name), cx));
+            }
+            for item in plan.extensions.iter().chain(&plan.locales) {
+                let (id, branch) = item.name.split_once("/x86_64/").unwrap_or((&item.name, ""));
+                let label = match id {
+                    "org.freedesktop.Platform.GL.default" => "Default graphics",
+                    "org.freedesktop.Platform.codecs-extra" => "Extra codecs",
+                    "org.freedesktop.Platform.Locale" | "org.gnome.Platform.Locale" | "org.kde.Platform.Locale" => {
+                        "Languages"
+                    }
+                    _ => id,
+                };
+                let limit = if plan.locales.contains(item) { "up to " } else { "" };
+                let size = item.size.map_or_else(String::new, |bytes| format!(" ({limit}{})", size_of(bytes)));
+                actions = actions.child(note(format!("{label} {branch}{size}"), cx));
             }
         }
         if matches!(self.refused.get(&offer.id), Some(Error::Spec(_) | Error::Failed { .. } | Error::TimedOut(_))) {

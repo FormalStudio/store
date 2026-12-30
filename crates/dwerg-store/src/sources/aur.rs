@@ -181,11 +181,7 @@ impl Source for Aur {
         if offer.installed.as_ref().is_some_and(|it| !it.update) && offer.support != crate::Support::Unknown {
             return offer.support.clone();
         }
-        let answer = self.recipe_support(offer);
-        if answer == crate::Support::Unknown && self.hardware.environment.arch == "x86_64" {
-            return crate::Support::Unspecified;
-        }
-        answer
+        self.recipe_support(offer)
     }
 
     fn info(&self) -> Vec<SourceInfo> {
@@ -199,7 +195,8 @@ impl Source for Aur {
             .iter()
             .filter_map(|package| {
                 let mut found = listing(known.get(&package.name)?.clone());
-                found.app.offers[0].support = self.hardware.support(&SourceId::Aur, &[&package.architecture]);
+                // An installed archive has pacman's PACKAGECARCH, which can differ from the recipe's CARCH.
+                found.app.offers[0].support = self.hardware.support(&SourceId::Distro, &[&package.architecture]);
                 Some(found)
             })
             .collect())

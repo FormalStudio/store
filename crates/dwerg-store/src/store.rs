@@ -32,6 +32,7 @@ pub struct Store(Arc<Inner>);
 type MakeSpec = Box<dyn Fn(&Preferences) -> Result<Arc<dyn Engine>, NoSpec> + Send + Sync>;
 
 struct Inner {
+    hardware: Option<Arc<crate::processor::Hardware>>,
     sources: Vec<Box<dyn Source>>,
     /// Makes the engine for the spec of the machine, if it has one, by what the user wants.
     make_spec: MakeSpec,
@@ -139,7 +140,7 @@ impl Store {
         if environment.has_pacman() {
             sources.push(Box::new(Distro::new(hardware.clone(), alpm.clone())));
         }
-        sources.push(Box::new(Flatpak::new(hardware, alpm.clone())));
+        sources.push(Box::new(Flatpak::new(hardware.clone(), alpm.clone())));
         if environment.has_pacman() {
             sources.push(Box::new(aur.clone()));
         }
@@ -151,14 +152,14 @@ impl Store {
             let spec = FormalSpec::new(environment.clone(), aur.clone(), Arc::clone(&age), preferences)?;
             Ok(Arc::new(spec) as Arc<dyn Engine>)
         });
-        Self::made(sources, make_spec, Arc::new(direct), preferences, history, lock)
+        Self::made(sources, make_spec, Arc::new(direct), preferences, history, lock, Some(hardware))
     }
 
     /// A store of these. `spec` is the engine for a machine that has a spec.
     pub fn with(sources: Vec<Box<dyn Source>>, spec: Option<Arc<dyn Engine>>, direct: Box<dyn Engine>) -> Self {
         let none = || NoSpec::None(Error::Unsupported("this computer has no FormalSpec configuration".into()));
         let make_spec: MakeSpec = Box::new(move |_| spec.clone().ok_or_else(none));
-        Self::made(sources, make_spec, Arc::from(direct), Preferences::default(), History::new(None), None)
+        Self::made(sources, make_spec, Arc::from(direct), Preferences::default(), History::new(None), None, None)
     }
 
     fn made(
@@ -168,13 +169,14 @@ impl Store {
         preferences: Preferences,
         history: Arc<History>,
         lock: Option<PathBuf>,
+        hardware: Option<Arc<crate::processor::Hardware>>,
     ) -> Self {
         let chosen = Mutex::new((preferences.clone(), direct.clone()));
         let mut read = Read::default();
         read.listings.resize_with(sources.len(), Part::default);
         read.machine.resize_with(sources.len(), Part::default);
         let (read, turn) = (Mutex::new(read), Mutex::default());
-        let store = Self(Arc::new(Inner { sources, make_spec, chosen, direct, read, history, turn, lock }));
+        let store = Self(Arc::new(Inner { sources, make_spec, chosen, direct, read, history, turn, lock, hardware }));
         store.prefer(preferences);
         store
     }
@@ -363,11 +365,19 @@ impl Store {
     /// Checks recipe and runtime requirements only for the selected app.
     pub fn support(&self, offer: &Offer) -> Support {
         let reach = if self.engine() == EngineKind::FormalSpec { Reach::Machine } else { offer.id.source.reach() };
-        self.0
+        if reach != offer.id.source.reach() && self.refusal(&offer.id).is_some() {
+            return Support::Unspecified;
+        }
+        let answer = self
+            .0
             .sources
             .iter()
             .find(|source| source.has(&offer.id.source))
-            .map_or_else(|| offer.support.clone(), |source| source.support(offer, reach))
+            .map_or_else(|| offer.support.clone(), |source| source.support(offer, reach));
+        if answer == Support::Unknown && self.0.hardware.as_ref().is_some_and(|h| h.environment.arch == "x86_64") {
+            return Support::Unspecified;
+        }
+        answer
     }
 
     /// Installs an app.
@@ -549,7 +559,15 @@ impl Store {
             if let Err(error) = settled {
                 tracing::warn!("{error}");
             }
-            if job.has_moved_lists() {
+            // Installing a dependency can change the interpreter registration or the root filesystem.
+            let recheck = inner
+                .hardware
+                .as_ref()
+                .filter(|h| h.environment.arch == "aarch64" && (job.has_begun() || before != after));
+            if let Some(hardware) = recheck {
+                hardware.refresh();
+            }
+            if job.has_moved_lists() || recheck.is_some() {
                 inner.load();
             } else {
                 inner.publish();

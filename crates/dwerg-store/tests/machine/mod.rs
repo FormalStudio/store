@@ -50,7 +50,7 @@ pub const FLATHUB: &str = r#"<?xml version="1.0"?>
 
 const PACMAN_CONF: &str = r#"case "$1" in
 --repo-list) printf 'core\nextra\n' ;;
-Architecture) printf 'x86_64\nx86_64_v2\nx86_64_v3\nx86_64_v4\nznver4\n' ;;
+Architecture) test ! -f "$M/no-architecture" && printf 'x86_64\nx86_64_v2\nx86_64_v3\n' ;;
 IgnorePkg) cat "$M/held" ;;
 --repo) cat "$M/servers" 2>/dev/null || echo "file://$M/mirror" ;;
 esac"#;
@@ -77,6 +77,7 @@ remote-add) printf '%s\tFlathub\t%s\tuser\n' "$3" "${4%flathub.flatpakrepo}" >> 
 remote-ls)
   if [ -e "$M/no-summary-$last" ]; then echo 'error: No summary cached' >&2; exit 1; fi
   case "$*" in
+  *--runtime*--updates*) if [ -f "$M/platform-updates" ]; then cat "$M/platform-updates"; fi ;;
   *--runtime*) cat "$M/platforms" ;;
   *--updates*)
     while IFS=$tab read -r ref version commit; do
@@ -96,7 +97,8 @@ remote-info)
 list)
   if [ -e "$M/stalls" ]; then sleep 60; fi
   case "$*" in
-  *--arch=x86_64*) cat "$M/installed-platforms"; exit ;;
+  *--all*--arch=x86_64* | *--arch=x86_64*--all*) cat "$M/installed-platforms"; exit ;;
+  *--arch=x86_64*) awk -F '\t' '$1 !~ /[.](Locale|Debug|Sources)[/]/' "$M/installed-platforms"; exit ;;
   *--runtime*)
     if [ -e "$M/no-runtimes" ]; then echo 'error: no runtimes' >&2; exit 1; fi
     if [ -e "$M/hold" ]; then
@@ -322,6 +324,8 @@ impl Machine {
         let programs = [
             ("pacman-conf", PACMAN_CONF),
             ("flatpak", FLATPAK),
+            ("gsettings", "cat \"$M/theme\""),
+            ("printenv", "cat \"$M/desktop\""),
             ("getconf", "cat \"$M/pages\""),
             ("FEXGetConfig", "test \"$1\" = --current-rootfs && cat \"$M/rootfs\""),
             ("pkexec", PKEXEC),
@@ -384,6 +388,8 @@ impl Machine {
         let log = fs::read_to_string(self.path("log")).unwrap().replace(&self.dir.path().display().to_string(), "M");
         fs::write(self.path("log"), "").unwrap();
         let reads = [
+            "gsettings",
+            "printenv",
             "getconf",
             "FEXGetConfig",
             "pacman-conf",
