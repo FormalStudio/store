@@ -230,7 +230,91 @@ fn whole(reference: &str, is_app: bool) -> Option<String> {
     is_whole(&whole).then_some(whole)
 }
 
+/// Access a Flatpak asks for in its Context section.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Permission {
+    /// Internet and local network.
+    Network,
+    /// PulseAudio playback and recording.
+    Audio,
+    /// The X display, including other clients.
+    X11,
+    /// All devices visible to the user.
+    Devices,
+    /// Direct rendering devices.
+    Graphics,
+    /// Input devices.
+    Input,
+    /// Printing through CUPS.
+    Printing,
+    /// Unfiltered session bus.
+    SessionBus,
+    /// Unfiltered system bus.
+    SystemBus,
+    /// A filesystem grant, including the read-only restriction.
+    Files {
+        /// Flatpak's location name.
+        location: String,
+        /// Whether writes are forbidden.
+        read_only: bool,
+    },
+}
+
+fn permissions(metadata: String) -> Vec<Permission> {
+    use Permission::*;
+    let mut ini = configparser::ini::Ini::new_cs();
+    ini.set_comment_symbols(&['#']);
+    if ini.read(metadata).is_err() {
+        return Vec::new();
+    }
+    let field = |key| ini.get("Context", key).unwrap_or_default();
+    let mut access = Vec::new();
+    for (column, entries) in [
+        ("shared", vec![("network", Network)]),
+        (
+            "sockets",
+            vec![
+                ("pulseaudio", Audio),
+                ("x11", X11),
+                ("fallback-x11", X11),
+                ("cups", Printing),
+                ("session-bus", SessionBus),
+                ("system-bus", SystemBus),
+            ],
+        ),
+        ("devices", vec![("all", Devices), ("dri", Graphics), ("input", Input)]),
+    ] {
+        let grants = field(column);
+        for (key, permission) in entries {
+            if grants.split(';').any(|item| item == key) && !access.contains(&permission) {
+                access.push(permission);
+            }
+        }
+    }
+    for grant in field("filesystems").split(';').filter(|s| !s.is_empty() && !s.starts_with('!')) {
+        let (location, mode) = grant.rsplit_once(':').unwrap_or((grant, "rw"));
+        access.push(Files { location: location.to_owned(), read_only: mode == "ro" });
+    }
+    access
+}
+
 impl Source for Flatpak {
+    fn permissions(&self, offer: &Offer) -> Vec<Permission> {
+        let SourceId::Flatpak(remote) = &offer.id.source else { return Vec::new() };
+        let reference = &offer.id.reference;
+        if !is_whole(reference) || !is_word(&remote.name) {
+            return Vec::new();
+        }
+        let reach = option(remote.reach);
+        let metadata = if offer.installed.is_some() {
+            self.environment.ask("flatpak", &["info", reach, "--show-permissions", reference])
+        } else {
+            self.environment
+                .ask("flatpak", &["remote-info", reach, "--cached", "--show-metadata", &remote.name, reference])
+        };
+        metadata.map(permissions).unwrap_or_default()
+    }
+
     fn info(&self) -> Vec<SourceInfo> {
         let remotes = self.sources().unwrap_or_default().into_iter();
         remotes.map(|it| SourceInfo { id: SourceId::Flatpak(it.id()), name: it.title }).collect()

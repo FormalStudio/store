@@ -310,6 +310,11 @@ impl Store {
         scope.map_err(|error| in_names(error, &self.catalog(), std::slice::from_ref(offer)))
     }
 
+    /// Reads only the selected app's metadata. A remote lookup can wait for the network.
+    pub fn permissions(&self, offer: &Offer) -> Vec<crate::Permission> {
+        self.0.sources.iter().find(|s| s.has(&offer.id.source)).map_or_else(Vec::new, |s| s.permissions(offer))
+    }
+
     /// Which of these installed apps [`Store::update`] would refuse, and why: with FormalSpec those that are not in the list
     /// of the store. The packages of a distribution are never among them for that, as they update as a whole. It asks
     /// FormalSpec once for all of them, which takes a moment.

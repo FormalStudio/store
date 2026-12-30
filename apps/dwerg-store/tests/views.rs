@@ -190,12 +190,15 @@ fn explore_category_details_and_sources(cx: &mut TestApp) {
     store.ready();
     store.check_names();
     let page = store.text();
-    for phrase in ["GPL-3.0-or-later", "78.4 MB", "264.0 MB", "Releases", "1 of 3", "everyone"] {
+    for phrase in ["GPL-3.0-or-later", "78.4 MB", "264.0 MB", "What’s new", "Free software", "everyone"] {
         assert!(page.contains(phrase), "{phrase} missing in {page}");
     }
-    store.click("previous");
-    assert!(store.text().contains("3 of 3"));
-    store.click("next");
+    assert!(store.node("screenshots").name.contains("page 1 of 3"));
+    store.click("picture-0");
+    store.node("viewer");
+    store.act(&Back);
+    store.node("screenshots");
+    store.node("link-0");
     store.emit("source", SelectChanged { index: 1 });
     assert!(store.text().contains("Installs a Flatpak for this user."));
     assert!(!store.node("source").value.unwrap().contains("(user)"));
@@ -1102,12 +1105,31 @@ fn failed_removal_check_can_retry_and_unmanaged_removal_is_refused(cx: &mut Test
 }
 
 #[nd::test]
+fn old_formalspec_and_other_refusals_never_print_program_output(cx: &mut TestApp) {
+    let (mut store, engine) = recorded_window(cx, true);
+    for (error, expected) in [
+        (Error::Spec("unrecognized subcommand 'where'\nUsage: fspec store".into()), "too old for the Store"),
+        (Error::Failed { program: "fspec".into(), said: "Usage: fspec".into() }, "check the configuration"),
+        (Error::Busy, "Another app"),
+        (Error::Offline("Usage: flatpak".into()), "Reconnect"),
+    ] {
+        *engine.place_error.lock().unwrap() = Some(error);
+        store.click("app-org.inkscape.Inkscape");
+        store.ready();
+        let text = store.text();
+        assert!(text.contains(expected) && !text.contains("Usage:") && !text.contains("subcommand"), "{text}");
+        assert!(!store.node("install").enabled);
+        store.act(&Back);
+    }
+}
+
+#[nd::test]
 fn checking_creating_and_resolving_a_spec_file_can_fail(cx: &mut TestApp) {
     let (mut store, engine) = recorded_window(cx, true);
     *engine.place_error.lock().unwrap() = Some(Error::Spec("Couldn’t resolve the list.".into()));
     store.click("app-org.inkscape.Inkscape");
     store.ready();
-    assert!(store.text().contains("Couldn’t resolve the list.") && !store.node("install").enabled);
+    assert!(store.text().contains("Check the spec file in Store settings.") && !store.node("install").enabled);
     store.node("refresh");
     store.act(&Preferences);
     store.wait(|n| matches!(n, News::File(_, _, Err(_))));
@@ -1196,7 +1218,10 @@ fn failed_save_and_leaving_or_closing_during_save() {
     store.act(&Back);
     store.wait(|n| matches!(n, News::Saved(_, Err(_))));
     let message = store.text();
-    assert!(message.contains("Couldn’t save settings.") && message.contains("Settings failed:"), "{message}");
+    assert!(
+        message.contains("Couldn’t save settings.") && message.contains("write to the settings folder"),
+        "{message}"
+    );
     store.click("notice");
     store.act(&Preferences);
     store.emit("formal", Toggled { checked: false });
@@ -1377,4 +1402,76 @@ fn a_non_text_input_is_identified_before_approval(cx: &mut TestApp) {
     store.click("approve");
     store.wait(|n| matches!(n, News::Transaction(Event::Ended(Ok(())))));
     assert!(engine.calls.lock().unwrap().contains(&"install spotify".into()));
+}
+
+#[nd::test]
+fn installed_and_upgradable_offers_have_different_actions(cx: &mut TestApp) {
+    let mut store = StoreWindow::new(cx, false);
+    store.click("app-org.mozilla.firefox");
+    assert!(store.node("remove").enabled);
+    assert!(store.node("see-updates").enabled);
+    assert!(store.text().contains("151.0-1"));
+    store.act(&Back);
+    store.click("feature");
+    assert!(store.node("remove").enabled);
+    assert!(nd::test::by_test_id(store.cx, store.window.id(), "see-updates").is_none());
+    store.check_names();
+}
+
+#[test]
+fn gallery_and_disclosures_follow_the_catalogue() {
+    let source = async_io::block_on(fake::store(Behaviour::default()).load());
+    for count in 0..=1 {
+        let mut cx = TestApp::new();
+        let mut app = (**source.get(&dwerg_store::AppId("org.inkscape.Inkscape".into())).unwrap()).clone();
+        app.screenshots.truncate(count);
+        app.description.push(dwerg_store::Block::Paragraph("The last paragraph".into()));
+        let mut older = app.releases[0].clone();
+        older.version = "1.4.0".into();
+        app.releases.push(older);
+        let catalog = Catalog::new(vec![], vec![dwerg_store::Listing { app, aliases: vec![] }], &[]);
+        let (backend, _) = support::recorded(Arc::new(catalog));
+        let (window, news) = open(&mut cx, backend);
+        let mut store = StoreWindow { cx: &mut cx, window, news };
+        store.wait(|n| matches!(n, News::Loaded(_)));
+        store.click("feature");
+        store.ready();
+        assert!(store.node("install").enabled);
+        assert!(nd::test::by_test_id(store.cx, store.window.id(), "screenshots-page-0").is_none());
+        if count == 0 {
+            assert!(nd::test::by_test_id(store.cx, store.window.id(), "screenshots").is_none());
+        } else {
+            store.click("picture-0");
+            store.node("viewer");
+            store.click("close-picture");
+        }
+        assert!(!store.text().contains("The last paragraph"));
+        assert!(!store.text().contains("1.4.0"));
+        store.click("more-description");
+        store.click("older-releases");
+        assert!(store.text().contains("The last paragraph"));
+        assert!(store.text().contains("1.4.0"));
+        store.check_names();
+    }
+}
+
+#[nd::test]
+fn the_source_menu_distinguishes_two_aur_packages(cx: &mut TestApp) {
+    let source = async_io::block_on(fake::store(Behaviour::default()).load());
+    let mut app = (**source.get(&dwerg_store::AppId("com.spotify.Client".into())).unwrap()).clone();
+    let mut dev = app.offers[1].clone();
+    dev.id.reference = "spotify-dev".into();
+    app.offers.push(dev);
+    let catalog = Catalog::new(vec![], vec![dwerg_store::Listing { app, aliases: vec![] }], &[]);
+    let (backend, _) = support::recorded(Arc::new(catalog));
+    let (window, news) = open(cx, backend);
+    let mut store = StoreWindow { cx, window, news };
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    store.click("feature");
+    store.ready();
+    for (index, package) in [(1, "spotify"), (2, "spotify-dev")] {
+        store.emit("source", SelectChanged { index });
+        let value = store.node("source").value.unwrap();
+        assert!(value.starts_with(&format!("AUR, {package} ")), "{value}");
+    }
 }

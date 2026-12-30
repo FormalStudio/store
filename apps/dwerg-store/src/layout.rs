@@ -96,8 +96,7 @@ pub(crate) fn note(line: impl Into<SharedString>, cx: &App) -> AnyElement {
     text(line).text_size(px(13.)).text_color(cx.theme().text.secondary).into_any_element()
 }
 
-pub(crate) fn identity(app: &Entry, large: bool, cx: &App) -> Div {
-    let side = if large { 72 } else { 44 };
+pub(crate) fn artwork(app: &Entry, side: u32, cx: &App) -> AnyElement {
     let art = match &app.icon {
         Some(Artwork::File(path)) => Some(icon_file(path, side)),
         Some(Artwork::Web(url)) => Some(ImageSource::url(url.clone())),
@@ -111,7 +110,7 @@ pub(crate) fn identity(app: &Entry, large: bool, cx: &App) -> Div {
         Some("Graphics") => Icon::Image,
         _ => Icon::symbolic("package-x-generic-symbolic", Icon::Image),
     };
-    let art = match art {
+    match art {
         Some(source) => image(source).still().contain().size(px(side)).flex_none().into_any_element(),
         None => h_flex()
             .size(px(side))
@@ -120,7 +119,11 @@ pub(crate) fn identity(app: &Entry, large: bool, cx: &App) -> Div {
             .justify_center()
             .child(icon(fallback, side * 0.8).text_color(cx.theme().accent))
             .into_any_element(),
-    };
+    }
+}
+
+pub(crate) fn identity(app: &Entry, large: bool, cx: &App) -> Div {
+    let art = artwork(app, if large { 72 } else { 44 }, cx);
     let title = text(app.name.clone()).font_weight(FontWeight::BOLD).text_size(px(if large { 26. } else { 15. }));
     let words = v_flex()
         .min_w_0()

@@ -39,6 +39,7 @@ pub use error::Error;
 pub use history::{Change, Record};
 pub use preferences::{Preferences, StoreEngine, StoreList};
 pub use source::{Inventory, Listing, OnMachine, Source};
+pub use sources::flatpak::Permission;
 pub use store::{Store, Update, updates};
 pub use transaction::{
     BuildScript, BuiltItem, BuiltPackage, Event, Job, NotText, Outcome, Phase, Progress, Question, QuestionId,

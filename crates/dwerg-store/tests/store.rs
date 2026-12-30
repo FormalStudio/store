@@ -146,6 +146,25 @@ fn what_the_machine_has_counts_and_not_how_the_helper_ended() {
 }
 
 #[test]
+fn flatpak_access_comes_from_the_selected_installation_and_version() {
+    use dwerg_store::Permission::*;
+    let machine = Machine::new();
+    machine.write("paint-remote", b"[Application]\nshared=network;\n[Context]\nsockets=pulseaudio;x11;fallback-x11;\ndevices=dri;\nfilesystems=xdg-pictures:ro;!home;\n");
+    machine.write("paint-installed", b"[Context]\nshared=network;ipc;\nfilesystems=home;\n");
+    let store = machine.store();
+    block_on(store.load());
+    let mut paint = offer(&store, &flathub("org.example.Paint"));
+    assert_eq!(
+        store.permissions(&paint),
+        [Audio, X11, Graphics, Files { location: "xdg-pictures".into(), read_only: true }]
+    );
+    paint.installed = Some(Installed { reach: Reach::Machine, ..Default::default() });
+    assert_eq!(store.permissions(&paint), [Network, Files { location: "home".into(), read_only: false }]);
+    paint.id.reference = "--help".into();
+    assert!(store.permissions(&paint).is_empty());
+}
+
+#[test]
 fn a_flatpak_is_installed_where_its_remote_is_and_the_store_says_so_before() {
     let machine = Machine::new();
     with_flathub_twice(&machine);

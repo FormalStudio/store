@@ -96,7 +96,7 @@ fn next_review(view: &mut View, events: &Receiver<News>, cx: &mut Context<View>)
     }
 }
 
-fn desktop(narrow: bool) -> (HeadlessAppContext, GpuiHost, WindowHandle<View>, Receiver<News>) {
+fn desktop(narrow: bool, wide: bool) -> (HeadlessAppContext, GpuiHost, WindowHandle<View>, Receiver<News>) {
     let mut cx = HeadlessAppContext::with_platform(
         current_platform(true).text_system(),
         Arc::new(()),
@@ -109,18 +109,87 @@ fn desktop(narrow: bool) -> (HeadlessAppContext, GpuiHost, WindowHandle<View>, R
             let chrome = GpuiChrome::new(app.backend_as::<GpuiBackend>().unwrap().clone());
             app.set_global(nd::chrome::Chrome(chrome));
             let store = dwerg_store::fake::store(Default::default());
-            opened = Some(open_at(app, store, if narrow { 360. } else { 1040. }, 760.));
+            let (width, height) = if wide {
+                (1690., 1390.)
+            } else if narrow {
+                (360., 760.)
+            } else {
+                (1040., 760.)
+            };
+            opened = Some(open_at(app, store, width, height));
         })
     });
     let (window, news) = opened.unwrap();
     let handle = host.window_handle(window.id()).unwrap();
+    if wide {
+        // The test display clamps the initial window to 1080 points high.
+        cx.update_window(handle, |_, window, cx| {
+            window.resize(gpui::size(gpui::px(1690.), gpui::px(1390.)));
+            window.bounds_changed(cx);
+        })
+        .unwrap();
+    }
     cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
     cx.run_until_parked();
     (cx, host, window, news)
 }
 
-fn render(out: &Path, narrow: bool, preview: &Path) {
-    let (mut cx, host, window, news) = desktop(narrow);
+fn game() -> Entry {
+    use dwerg_store::{Image, Kind, Link, Release, Screenshot, SourceId};
+    let files = Path::new("tests/pictures/0ad").canonicalize().unwrap();
+    let captions = [
+        "Maurya village with buildings and farms",
+        "Carthaginian biremes in a tranquil cove",
+        "Republican Roman village in a desert setting",
+        "Cycladic archipelago with six small islands",
+    ];
+    let screenshots = captions
+        .iter()
+        .enumerate()
+        .map(|(i, caption)| Screenshot {
+            caption: Some((*caption).into()),
+            images: vec![Image {
+                url: files.join(format!("{}.png", i + 1)).to_string_lossy().into_owned(),
+                width: 1248,
+                height: 702,
+            }],
+        })
+        .collect();
+    let id = AppId("com.play0ad.zeroad".into());
+    let offer = Offer {
+        id: OfferId {
+            source: SourceId::Flatpak("flathub".into()),
+            reference: format!("app/{id}/{}/stable", std::env::consts::ARCH),
+        },
+        source_name: "Flathub".into(),
+        installation: None,
+        repository: None,
+        version: Some("0.28.0".into()),
+        download_size: Some(1_899_525_512),
+        installed_size: Some(3_690_634_240),
+        installed: None,
+        aur: None,
+        verified: true,
+    };
+    Entry {
+        id, kind: Kind::Desktop, name: "0 A.D.".into(), summary: "Real-time strategy game".into(),
+        developer: Some("Wildfire Games".into()), icon: Some(Artwork::File(files.join("icon.png"))),
+        description: vec![Block::Paragraph("Lead one of fifteen ancient civilizations through war and trade. Build a settlement, gather resources and train an army to defend it.".into()),
+            Block::Paragraph("Each civilization has its own architecture, military units and technologies, from the Roman Republic to the Maurya Empire.".into())],
+        screenshots, categories: vec!["Game".into(), "StrategyGame".into()], license: Some("GPL-2.0+ and CC-BY-SA".into()),
+        links: [("homepage", "https://play0ad.com/"), ("vcs-browser", "https://gitea.wildfiregames.com/0ad/0ad"),
+            ("bugtracker", "https://gitea.wildfiregames.com/0ad/0ad/issues/"), ("donation", "https://play0ad.com/community/donate/")]
+            .into_iter().map(|(kind, url)| Link { kind: kind.into(), url: url.into() }).collect(),
+        releases: vec![
+            Release { version: "0.28.0".into(), date: Some(1_771_200_000), notes: vec![Block::Paragraph("Boiorix adds the German tribes as a playable faction, changes civilian units and includes fonts for Chinese, Japanese and Korean.".into())] },
+            Release { version: "0.27.1".into(), date: Some(1_752_364_800), notes: vec![Block::Paragraph("Fixes rendering, performance and multiplayer issues.".into())] },
+        ],
+        age: Some(14), offers: vec![offer], ..Default::default()
+    }
+}
+
+fn render(out: &Path, narrow: bool, wide: bool, preview: &Path) {
+    let (mut cx, host, window, news) = desktop(narrow, wide);
     let News::Loaded(initial) = news.recv_blocking().unwrap() else { unreachable!() };
     let catalog = local_pictures(&initial, preview);
     let direct = dwerg_store::fake::store(Default::default());
@@ -302,8 +371,33 @@ fn render(out: &Path, narrow: bool, preview: &Path) {
                 });
             }
             let capture = cx.capture_screenshot(handle).unwrap();
-            let size = if narrow { "-narrow" } else { "" };
+            if wide {
+                assert_eq!(capture.dimensions(), (3380, 2780));
+            }
+            let size = if wide {
+                "-wide"
+            } else if narrow {
+                "-narrow"
+            } else {
+                ""
+            };
             capture.save(out.join(format!("{name}{size}-{suffix}.png"))).unwrap();
+            if name == "game" && suffix == "dark" {
+                for control in ["picture-0", "viewer-page-1", "close-picture"] {
+                    cx.update(|cx| {
+                        host.update(cx, |app| {
+                            let node = app.node_with_id(window.id(), control).unwrap().0;
+                            app.perform(node, &nd::test::SemanticAction::Click).unwrap();
+                        })
+                    });
+                    settle(&mut cx);
+                }
+                cx.update(|cx| {
+                    host.update(cx, |app| {
+                        assert!(app.node_with_id(window.id(), "picture-1").is_some());
+                    })
+                });
+            }
             if name == "built" && suffix == "dark" {
                 let previous = cx.update(|cx| {
                     host.update(cx, |app| {
@@ -369,6 +463,18 @@ fn render(out: &Path, narrow: bool, preview: &Path) {
             }
         }
     };
+    print("game", &|v, cx| {
+        let game = game();
+        let id = game.id.clone();
+        let offer = game.offers[0].id.clone();
+        v.catalog = Arc::new(Catalog::new(vec![], vec![Listing { app: game, aliases: vec![] }], &[]));
+        v.show(Page::App(id), cx);
+        use dwerg_store::Permission::*;
+        v.details.access.insert(offer, vec![Network, Audio, X11, Graphics]);
+    });
+    if wide {
+        return;
+    }
     let details = |view: &mut View, cx: &mut Context<View>| view.show(Page::App(id.clone()), cx);
     print("explore", &|_, _| {});
     print("back", &|_, _| {});
@@ -378,7 +484,27 @@ fn render(out: &Path, narrow: bool, preview: &Path) {
         details(v, cx);
     });
     print("aur", &|v, cx| {
-        v.show(Page::App(AppId("com.spotify.Client".into())), cx);
+        let id = AppId("com.spotify.Client".into());
+        let mut app = (**catalog.get(&id).unwrap()).clone();
+        app.license = Some("Proprietary".into());
+        app.developer = Some("Spotify".into());
+        app.releases.clear();
+        let package = &mut app.offers[1];
+        package.version = Some("1:1.3.12.2781-1".into());
+        package.download_size = None;
+        package.installed_size = None;
+        let facts = package.aur.as_mut().unwrap();
+        facts.votes = 276;
+        facts.modified = Some(1_796_741_665);
+        let mut other = package.clone();
+        other.id.reference = "spotify-dev".into();
+        other.version = Some("1.3.12.2781-1".into());
+        let facts = other.aur.as_mut().unwrap();
+        facts.votes = 26;
+        facts.modified = Some(1_797_673_631);
+        app.offers.push(other);
+        v.catalog = Arc::new(Catalog::new(vec![], vec![Listing { app, aliases: vec![] }], &[]));
+        v.show(Page::App(id), cx);
         v.source = v.current().map(|app| app.offers[1].id.clone());
     });
     print("search", &|v, cx| {
@@ -599,8 +725,9 @@ fn pictures() {
     let fixtures = tempfile::tempdir().unwrap();
     let preview = fixtures.path().join("caldera-light.png");
     ::image::open("tests/pictures/caldera-light.webp").unwrap().thumbnail_exact(1024, 640).save(&preview).unwrap();
-    render(photos.path(), false, &preview);
-    render(photos.path(), true, &preview);
+    render(photos.path(), false, false, &preview);
+    render(photos.path(), true, false, &preview);
+    render(photos.path(), false, true, &preview);
 
     let files = std::fs::read_dir(photos.path()).unwrap().map(|f| f.unwrap().path()).collect::<Vec<_>>();
     let selected = std::env::var("STORE_SHOTS_ONLY").ok();
@@ -609,6 +736,7 @@ fn pictures() {
     } else {
         assert!(files.len() >= 154, "only {} pictures", files.len());
         vec![
+            "game",
             "updates",
             "partial-offline",
             "focused-retry",
@@ -634,6 +762,9 @@ fn pictures() {
     };
     for name in required {
         for scheme in ["light", "dark"] {
+            if name == "game" {
+                assert!(photos.path().join(format!("game-wide-{scheme}.png")).is_file());
+            }
             for width in ["", "-narrow"] {
                 let file = photos.path().join(format!("{name}{width}-{scheme}.png"));
                 assert!(file.is_file(), "missing {}", file.display());

@@ -75,13 +75,25 @@ pub(crate) fn complete(question: &Question) -> bool {
     }
 }
 
+pub(crate) fn old_spec(error: &Error) -> bool {
+    let said = match error {
+        Error::Spec(why) => why,
+        Error::Failed { program, said } if program == "fspec" => said,
+        _ => return false,
+    };
+    said.contains("unrecognized subcommand 'where'") || said.contains("unrecognized subcommand `where`")
+}
+
 pub(crate) fn reason(error: &Error) -> String {
+    if old_spec(error) {
+        return "FormalSpec on this machine is too old for the Store, so update FormalSpec and check again.".into();
+    }
     match error {
         Error::Offline(_) => "You’re offline. Reconnect and try again.".into(),
         Error::NoSpace => "Free up disk space and try again.".into(),
         Error::Denied => "You don’t have permission to change system software.".into(),
         Error::Busy => "Another app is changing system software. Try again when it finishes.".into(),
-        Error::TimedOut(program) => format!("{program} didn’t respond in time."),
+        Error::TimedOut(_) => "The request timed out.".into(),
         Error::Unknown(_) => "The result couldn’t be confirmed.".into(),
         Error::Stale => {
             "The package lists are out of date. Refresh them and update the system before trying again.".into()
@@ -89,7 +101,40 @@ pub(crate) fn reason(error: &Error) -> String {
         Error::Build { .. } => "The build failed.".into(),
         Error::Cancelled => "The change was cancelled.".into(),
         Error::Partly { done, error } => format!("Already changed {}. {}", names(done), reason(error)),
-        _ => error.to_string(),
+        Error::NotFound(_) => "This version isn’t available from this source.".into(),
+        Error::Conflict(_) => "The package conflicts with other software on this machine.".into(),
+        Error::Spec(why) => {
+            if let Some(path) = why.strip_prefix("there is no spec at ") {
+                let name = std::path::Path::new(path).file_name().unwrap_or_default().to_string_lossy();
+                return format!("FormalSpec couldn’t find {name}. Check the spec file in Store settings.");
+            }
+            "FormalSpec couldn’t use the selected apps list. Check the spec file in Store settings.".into()
+        }
+        Error::Unapproved(_) => "The package doesn’t match the files you reviewed. Review the build again.".into(),
+        Error::Missing(_) => "A required program is missing. Check the software source in Store settings.".into(),
+        Error::Unsupported(why) if why.starts_with("FormalSpec installs for everybody") => {
+            "Only this user has this Flatpak source. Add it for everyone or choose another source.".into()
+        }
+        Error::Unsupported(why) if why.contains("can not be undone") => "This change can no longer be undone.".into(),
+        Error::Unsupported(why) if why.contains("is no app") => "FormalSpec can only install Flatpak apps.".into(),
+        Error::Unsupported(why) if why.contains("is not built") => {
+            "The build files aren’t available for review.".into()
+        }
+        Error::Unsupported(why)
+            if why.contains(" is declared in ")
+                || why.contains(" was installed outside of the spec")
+                || why.starts_with("Only this user has ") =>
+        {
+            why.clone()
+        }
+        Error::Unsupported(_) => "This source isn’t supported.".into(),
+        Error::Failed { program, .. } if program == "Settings" => {
+            "Check that you can write to the settings folder.".into()
+        }
+        Error::Failed { program, .. } if program == "fspec" => {
+            "FormalSpec couldn’t check the configuration. Check the spec file and try again.".into()
+        }
+        Error::Failed { .. } => "The software source couldn’t complete the request. Check again.".into(),
     }
 }
 

@@ -58,6 +58,11 @@ pub trait Source: Send + Sync {
         self.info().iter().any(|info| info.id == *id)
     }
 
+    /// Access requested by this version of a Flatpak, if its metadata is available.
+    fn permissions(&self, _offer: &crate::Offer) -> Vec<crate::Permission> {
+        Vec::new()
+    }
+
     /// What is on the machine from it. An error is only that this is not known.
     fn installed(&self) -> Result<Vec<OnMachine>, Error>;
 
@@ -92,6 +97,10 @@ impl<T: Source + ?Sized> Source for std::sync::Arc<T> {
 
     fn has(&self, id: &SourceId) -> bool {
         (**self).has(id)
+    }
+
+    fn permissions(&self, offer: &crate::Offer) -> Vec<crate::Permission> {
+        (**self).permissions(offer)
     }
 
     fn installed(&self) -> Result<Vec<OnMachine>, Error> {

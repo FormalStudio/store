@@ -81,7 +81,14 @@ remote-ls)
     done < "$M/remote-$last" ;;
   *) awk -F '\t' '{ print $1 "\t" $2 "\t3.0\302\240MB\t9.0 MB" }' "$M/remote-$last" ;;
   esac ;;
-remote-info) awk -F '\t' -v ref="$last" '$1 == ref { print $3 "0123456789" }' "$M/remote-$3" ;;
+info)
+  [ "$*" = "--system --show-permissions app/org.example.Paint/x86_64/stable" ] && cat "$M/paint-installed" ;;
+remote-info)
+  if [ "$*" = "--system --cached --show-metadata flathub app/org.example.Paint/x86_64/stable" ]; then
+    cat "$M/paint-remote"
+    exit
+  fi
+  awk -F '\t' -v ref="$last" '$1 == ref { print $3 "0123456789" }' "$M/remote-$3" ;;
 list)
   if [ -e "$M/stalls" ]; then sleep 60; fi
   case "$*" in

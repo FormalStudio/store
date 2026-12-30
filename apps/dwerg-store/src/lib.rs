@@ -43,6 +43,7 @@ type Failures = Vec<(String, Error)>;
 pub enum News {
     Activate,
     Availability(u64, HashMap<OfferId, Error>, HashMap<OfferId, dwerg_store::Scope>),
+    Permissions(u64, OfferId, Vec<dwerg_store::Permission>),
     Removal(u64, String, Box<Offer>, Result<dwerg_store::Removal, Error>),
     File(u64, String, Result<bool, Error>),
     Created(u64, Result<(), Error>),
@@ -55,7 +56,7 @@ pub enum News {
 struct History {
     page: Page,
     source: Option<OfferId>,
-    picture: usize,
+    details: details::Details,
     batches: usize,
     visible_bottom: f32,
 }
@@ -79,7 +80,7 @@ pub struct View {
     failure: Option<(Change, Error)>,
     batches: usize,
     source: Option<OfferId>,
-    picture: usize,
+    details: details::Details,
     confirmation: Option<(String, Offer, String)>,
     checking_removal: bool,
     page_request: u64,
@@ -201,7 +202,7 @@ fn start(cx: &mut App, store: Store, width: f32, height: f32, send: Sender<News>
             previous: vec![],
             batches: 1,
             source: None,
-            picture: 0,
+            details: details::Details::default(),
             confirmation: None,
             checking_removal: false,
             page_request: 0,
@@ -271,6 +272,23 @@ impl View {
             Page::Updates => dwerg_store::updates(&self.catalog).into_iter().map(|u| u.offer).collect(),
             _ => vec![],
         };
+        if let Some(app) = self.current() {
+            let flatpaks: Vec<_> = app
+                .offers
+                .iter()
+                .filter(|o| matches!(o.id.source, dwerg_store::SourceId::Flatpak(_)))
+                .cloned()
+                .collect();
+            if !flatpaks.is_empty() {
+                let (store, send, request) = (self.store.clone(), self.send.clone(), self.availability_request);
+                thread::spawn(move || {
+                    for offer in flatpaks {
+                        let access = store.permissions(&offer);
+                        let _ = send.send_blocking(News::Permissions(request, offer.id, access));
+                    }
+                });
+            }
+        }
         self.checking = !offers.is_empty();
         if self.checking && !self.settings.saving {
             let (store, send, request) = (self.store.clone(), self.send.clone(), self.availability_request);
@@ -305,7 +323,10 @@ impl View {
                 self.refused = refused;
                 self.scopes = scopes;
             }
-            News::Availability(..) => return,
+            News::Permissions(request, id, access) if request == self.availability_request => {
+                self.details.access.insert(id, access);
+            }
+            News::Availability(..) | News::Permissions(..) => return,
             News::Removal(id, name, offer, result) if id == self.page_request => {
                 self.removal_route(name, *offer, result)
             }
@@ -384,7 +405,7 @@ impl View {
             self.previous.push(History {
                 page: self.page.clone(),
                 source: self.source.clone(),
-                picture: self.picture,
+                details: std::mem::take(&mut self.details),
                 batches: self.batches,
                 visible_bottom: 0.,
             });
@@ -412,9 +433,9 @@ impl View {
             self.packages = false;
         }
         self.page = page;
-        self.check_actions();
         self.source = None;
-        self.picture = 0;
+        self.details = details::Details::default();
+        self.check_actions();
         self.batches = 1;
 
         self.focus = (self.page == Page::Search).then_some("search");
@@ -422,10 +443,14 @@ impl View {
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
+        if self.details.enlarged && !self.reviewing() {
+            self.close_picture(cx);
+            return;
+        }
         self.leave_page();
         if let Some((id, _)) = self.question() {
             self.answer_key(id, false);
-        } else if let Some(History { page, source, picture, batches, visible_bottom }) = self.previous.pop() {
+        } else if let Some(History { page, source, details, batches, visible_bottom }) = self.previous.pop() {
             self.restore = (visible_bottom > 0.).then_some(visible_bottom - 1.);
             if self.page == Page::Search {
                 self.query.clear();
@@ -438,7 +463,7 @@ impl View {
             }
             self.check_actions();
             self.source = source;
-            self.picture = picture;
+            self.details = details;
             self.batches = batches;
             self.focus = (self.page == Page::Search).then_some("search");
         } else {
@@ -584,7 +609,11 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = layout::Layout::new(window.viewport_size().width);
+        let viewport = window.viewport_size();
+        let mut layout = layout::Layout::new(viewport.width);
+        if matches!(self.page, Page::App(_)) && !self.reviewing() {
+            layout.width = (viewport.width - if layout.narrow { 32. } else { 64. }).clamp(0., 1320.);
+        }
         self.show_question(window, cx);
         if let Some(id) = self.focus.take() {
             window.focus(id);
@@ -638,6 +667,11 @@ impl Render for View {
                         .pt(px(8.))
                         .pb(px(20.)),
                 );
+        } else if self.details.enlarged
+            && !self.reviewing()
+            && let Some(app) = self.current()
+        {
+            column = column.child(self.viewer(app, viewport.width, viewport.height, cx));
         } else {
             column = column.child(layout::page(div().id(self.page_id()), layout, self.body(layout, cx), restore, cx));
         }
