@@ -11,6 +11,7 @@ pub(crate) struct Words {
     pub file: &'static str,
     pub file_plural: &'static str,
     pub non_text: &'static str,
+    pub covered: &'static str,
     pub cancel: &'static str,
     pub install: &'static str,
 }
@@ -28,6 +29,7 @@ const EN: Words = Words {
     file: "file",
     file_plural: "files",
     non_text: "This file isn’t text. Store can’t show its contents here, but the build can still use it.",
+    covered: "Move any windows or overlays covering Store to continue.",
     cancel: "Cancel",
     install: "Install",
 };
@@ -43,6 +45,7 @@ const ES: Words = Words {
     file: "archivo",
     file_plural: "archivos",
     non_text: "Este archivo no es de texto. La tienda no puede mostrar su contenido, pero la compilación puede usarlo.",
+    covered: "Para continuar, aparta las ventanas o superposiciones que cubren la tienda.",
     cancel: "Cancelar",
     install: "Instalar",
     ..EN
@@ -59,6 +62,7 @@ const NL: Words = Words {
     file: "bestand",
     file_plural: "bestanden",
     non_text: "Dit is geen tekstbestand. De winkel kan de inhoud hier niet tonen. Het bouwproces kan het bestand wel gebruiken.",
+    covered: "Verplaats vensters of overlays die de winkel bedekken om verder te gaan.",
     cancel: "Annuleren",
     install: "Installeren",
     ..EN

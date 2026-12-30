@@ -21,3 +21,4 @@
 - [x] Keep text selection inside a slide from paging the carousel and test the keyboard focus ring on Linux.
 - [x] Publish keyboard focus and obstruction support for the Store.
 - [x] Integrate main at 99ac083 into the app page and verify fresh review taps with the new kit.
+- [x] Merge the installation review checks and URL-only catalogue pictures from main at 322ccd2.

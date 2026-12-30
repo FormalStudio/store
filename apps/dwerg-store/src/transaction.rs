@@ -488,8 +488,8 @@ impl View {
         install: &'static str,
         cx: &Context<Self>,
     ) -> Div {
-        let ready =
-            ready && self.running.as_ref().and_then(|job| job.question.as_ref()).is_some_and(|r| r.input.ready());
+        let review = self.running.as_ref().and_then(|job| job.question.as_ref());
+        let ready = ready && review.is_some_and(|r| r.input.ready());
         let choice = |id, name, yes| {
             button(id, name)
                 .key_context("StoreChoice")
@@ -498,16 +498,28 @@ impl View {
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.answer_to(question, yes);
-                    cx.notify();
+                    if let Some(review) = this.running.as_ref().and_then(|job| job.question.as_ref())
+                        && review.id == question
+                        && review.input.click(yes)
+                    {
+                        this.answer_to(question, yes);
+                        cx.notify();
+                    }
                 }))
         };
-        h_flex()
+        let buttons = h_flex()
             // Both native buttons must lose any pointer down from the preceding question.
             .id(format!("answers-{question:?}"))
             .gap(px(12.))
             .child(choice("decline", cancel, false).focusable())
-            .child(choice("approve", install, true).tab_stop(ready).accent().disabled(!ready))
+            .child(choice("approve", install, true).tab_stop(ready).accent().disabled(!ready));
+        v_flex()
+            .flex_none()
+            .gap(px(8.))
+            .when(review.is_some_and(|r| r.input.covered()), |row| {
+                row.child(label(crate::words::current().covered).wraps())
+            })
+            .child(buttons)
     }
 
     pub(crate) fn activity(&self, narrow: bool, cx: &Context<Self>) -> Option<AnyElement> {

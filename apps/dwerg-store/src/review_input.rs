@@ -21,12 +21,13 @@ pub(crate) struct Input {
 
 struct Gate {
     current: RefCell<Rc<Presentation>>,
+    covered: Cell<bool>,
     notify: Box<dyn Fn()>,
     answer: Box<dyn Fn(bool)>,
     listener: OnceCell<gpui::Subscription>,
 }
 
-// Replacing this on blur invalidates both unfinished gestures and the timer.
+// Replacing this on blur invalidates approval and the timer.
 // The window and timer keep only weak references.
 #[derive(Default)]
 struct Presentation {
@@ -34,17 +35,40 @@ struct Presentation {
     ready: Cell<bool>,
     finger: Cell<Option<bool>>,
     mouse: Cell<Option<bool>>,
+    release: Cell<Release>,
     pending: Cell<Option<bool>>,
     key: Cell<Option<String>>,
 }
 
+#[derive(Clone, Copy, Default)]
+enum Release {
+    #[default]
+    Semantic,
+    Interrupted,
+    CancelOnly,
+    Ready,
+}
+
 fn active(window: &gpui::Window) -> bool {
-    window.is_window_active() && window.is_visible()
+    window.is_window_active() && window.is_visible() && window.has_keyboard_focus() && !window.is_obstructed()
 }
 
 impl Input {
+    pub(crate) fn covered(&self) -> bool {
+        self.gate.as_ref().is_some_and(|gate| gate.covered.get())
+    }
+
     pub(crate) fn ready(&self) -> bool {
         self.gate.as_ref().map_or(self.elapsed, |gate| gate.current.borrow().ready.get())
+    }
+
+    pub(crate) fn click(&self, yes: bool) -> bool {
+        let Some(gate) = &self.gate else { return true };
+        match gate.current.borrow().release.take() {
+            Release::Semantic | Release::Ready => true,
+            Release::CancelOnly => !yes,
+            Release::Interrupted => false,
+        }
     }
 
     // NativeDesktop dispatches the focused action before our interceptor gets
@@ -75,6 +99,7 @@ impl Input {
         let host = backend.clone();
         let gate = self.gate.insert(Rc::new(Gate {
             current: RefCell::default(),
+            covered: Cell::default(),
             listener: OnceCell::new(),
             notify: Box::new(move || redraw.defer(move |app| app.notify(entity))),
             answer: Box::new(move |yes| {
@@ -119,6 +144,12 @@ impl Input {
                         cx.observe_window_activation(window, |root: &mut ReviewWindow, _, cx| root.restart(cx))
                             .detach();
                         cx.observe_window_visibility(window, |root, _, _, cx| root.restart(cx)).detach();
+                        let root = cx.weak_entity();
+                        window
+                            .observe_window_input(move |_, cx| {
+                                let _ = root.update(cx, |root, cx| root.restart(cx));
+                            })
+                            .detach();
                         ReviewWindow { content, gate }
                     });
                 }
@@ -132,13 +163,15 @@ impl Gate {
     fn key_down(&self, event: &gpui::KeystrokeEvent, window: &gpui::Window) {
         let current = self.current.borrow();
         let action = current.pending.take();
-        if event.is_held || !active(window) {
+        if event.is_held || !window.has_keyboard_focus() {
             return;
         }
         let key = event.keystroke.key.as_str();
         current.key.take();
         match (action, key) {
-            (Some(true), "enter" | "space") if current.ready.get() => current.key.set(Some(key.to_owned())),
+            (Some(true), "enter" | "space") if active(window) && current.ready.get() => {
+                current.key.set(Some(key.to_owned()))
+            }
             (Some(false), "enter" | "space" | "escape" | "left") => (self.answer)(false),
             _ => {}
         }
@@ -146,6 +179,9 @@ impl Gate {
 
     fn painted(self: &Rc<Self>, window: &mut gpui::Window) {
         let current = self.current.borrow();
+        if self.covered.replace(window.is_obstructed()) != window.is_obstructed() {
+            (self.notify)();
+        }
         if active(window) && !current.started.replace(true) {
             Self::after_frame(window, Rc::downgrade(self), Rc::downgrade(&current), Instant::now());
         }
@@ -158,11 +194,11 @@ impl Gate {
                 && let Some(gate) = touch.upgrade()
             {
                 let current = gate.current.borrow();
-                current.finger.set(active(window).then(|| current.ready.get()));
+                current.finger.set(Some(active(window) && current.ready.get()));
             }
         });
         let down = Rc::downgrade(self);
-        window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
+        window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, _| {
             if phase == gpui::DispatchPhase::Capture
                 && event.button == gpui::MouseButton::Left
                 && let Some(gate) = down.upgrade()
@@ -171,12 +207,10 @@ impl Gate {
                 let start = if window.last_input_was_touch() {
                     current.finger.take()
                 } else {
-                    active(window).then(|| current.ready.get())
+                    Some(active(window) && current.ready.get())
                 };
                 current.mouse.set(start);
-                if start.is_none() {
-                    cx.stop_propagation();
-                }
+                current.release.take();
             }
         });
         let up = Rc::downgrade(self);
@@ -186,9 +220,22 @@ impl Gate {
                 && let Some(gate) = up.upgrade()
             {
                 let current = gate.current.borrow();
-                if !active(window) || current.mouse.take() != Some(current.ready.get()) {
-                    cx.stop_propagation();
-                }
+                // GPUI needs every release to end its press or scroll grab.
+                current.release.set(match current.mouse.take() {
+                    Some(true) if active(window) => Release::Ready,
+                    Some(_) => Release::CancelOnly,
+                    None => Release::Interrupted,
+                });
+                // Bubble queues the native click. Expire this release after its
+                // dispatch even if no button received it, before a semantic click.
+                let current = Rc::downgrade(&current);
+                cx.defer(move |cx| {
+                    cx.defer(move |_| {
+                        if let Some(current) = current.upgrade() {
+                            current.release.take();
+                        }
+                    })
+                });
             }
         });
     }
@@ -227,7 +274,14 @@ struct ReviewWindow {
 impl ReviewWindow {
     fn restart(&self, cx: &mut gpui::Context<Self>) {
         if let Some(gate) = self.gate.upgrade() {
-            gate.current.replace(Rc::default());
+            // The question is unchanged. An unfinished press can still decline it.
+            let mut current = gate.current.borrow_mut();
+            *current = Rc::new(Presentation {
+                mouse: Cell::new(current.mouse.take().map(|_| false)),
+                finger: Cell::new(current.finger.take().map(|_| false)),
+                ..Default::default()
+            });
+            drop(current);
             (gate.notify)();
             cx.notify();
         }

@@ -135,6 +135,22 @@ pub(crate) fn identity(app: &Entry, large: bool, cx: &App) -> Div {
     h_flex().items_center().gap(px(14.)).child(art).child(words)
 }
 
+// A plain string can name a local file. Catalogue pictures are always fetched.
+fn source_of(shot: &Screenshot, width: f32, scale: f32) -> Option<(ImageSource, &dwerg_store::Image)> {
+    let picture = shot.at_least((width * scale).ceil() as u32)?;
+    Some((ImageSource::url(picture.url.clone()), picture))
+}
+
+#[test]
+fn a_picture_of_a_catalog_is_never_read_as_a_file() {
+    for url in ["/dev/zero", "file:///etc/hostname", "data:image/png;base64,iVBORw0KGgo=", "https://example.org/1.png"]
+    {
+        let images = vec![dwerg_store::Image { url: url.into(), width: 0, height: 0 }];
+        let source = source_of(&Screenshot { caption: None, images }, 100., 2.).map(|it| it.0);
+        assert_eq!(source, Some(ImageSource::Url(url.into())));
+    }
+}
+
 pub(crate) fn picture_size(source: &dwerg_store::Image, width: f32, height: f32) -> (f32, f32) {
     if source.width > 0 && source.height > 0 {
         let aspect = source.width as f32 / source.height as f32;
@@ -156,20 +172,11 @@ pub(crate) fn picture_at(
     scale: f32,
 ) -> Option<nd::components::Image> {
     let (display_width, _) = picture_size(shot.images.first()?, width, height);
-    let source = shot.at_least((display_width * scale).ceil() as u32)?;
+    let (source, picture) = source_of(shot, display_width, scale)?;
     let alt = shot.caption.clone().unwrap_or_else(|| format!("{name} screenshot"));
     // Both sides must be definite or GPUI uses the picture's natural aspect for the placeholder.
-    let (w, h) = picture_size(source, width, height);
-    Some(
-        image(ImageSource::url(source.url.clone()))
-            .alt(alt)
-            .still()
-            .contain()
-            .w(px(w))
-            .h(px(h))
-            .flex_none()
-            .rounded(px(10.)),
-    )
+    let (w, h) = picture_size(picture, width, height);
+    Some(image(source).alt(alt).still().contain().w(px(w)).h(px(h)).flex_none().rounded(px(10.)))
 }
 
 pub(crate) fn paragraphs(blocks: &[Block]) -> Div {
