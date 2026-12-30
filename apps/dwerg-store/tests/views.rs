@@ -362,7 +362,7 @@ fn destination_and_undo() {
             .status()
             .unwrap();
         assert!(result.success());
-        let file = std::fs::read_to_string(config.path().join("dwerg/settings.toml")).unwrap();
+        let file = std::fs::read_to_string(config.path().join("dwerg/store.toml")).unwrap();
         assert!(file.contains("hosts/laptop/apps.star") && file.contains("user") && file.contains("direct"), "{file}");
         return;
     }

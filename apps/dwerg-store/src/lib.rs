@@ -6,6 +6,7 @@ mod details;
 #[path = "../tests/film/mod.rs"]
 mod film;
 mod instance;
+mod jpeg_xl;
 mod layout;
 mod review_input;
 mod settings;

@@ -9,7 +9,6 @@ publish.workspace = true
 [dependencies]
 async-channel.workspace = true
 blocking.workspace = true
-dwerg-settings.workspace = true
 flate2.workspace = true
 fspec-gate.workspace = true
 quick-xml.workspace = true
@@ -20,6 +19,7 @@ serde_json.workspace = true
 sha2.workspace = true
 tar.workspace = true
 thiserror.workspace = true
+toml_edit.workspace = true
 tracing.workspace = true
 ureq.workspace = true
 url.workspace = true

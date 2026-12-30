@@ -74,7 +74,7 @@ fn local_pictures(catalog: &Catalog, preview: &Path) -> Arc<Catalog> {
             let (path, size) = if scene == "caldera-light" {
                 (preview.to_owned(), (1024, 640))
             } else {
-                (Path::new("../../packaging/backgrounds/thumbnails").join(format!("{scene}.webp")), (384, 240))
+                (Path::new("tests/pictures").join(format!("{scene}.webp")), (384, 240))
             };
             picture.url = path.canonicalize().unwrap().to_string_lossy().into_owned();
             (picture.width, picture.height) = size;
@@ -598,11 +598,7 @@ fn pictures() {
     // samples outside its GPU atlas tile, whose neighbours depend on load order.
     let fixtures = tempfile::tempdir().unwrap();
     let preview = fixtures.path().join("caldera-light.png");
-    ::image::open("../../packaging/backgrounds/caldera-light.webp")
-        .unwrap()
-        .thumbnail_exact(1024, 640)
-        .save(&preview)
-        .unwrap();
+    ::image::open("tests/pictures/caldera-light.webp").unwrap().thumbnail_exact(1024, 640).save(&preview).unwrap();
     render(photos.path(), false, &preview);
     render(photos.path(), true, &preview);
 

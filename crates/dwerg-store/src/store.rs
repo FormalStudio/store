@@ -10,8 +10,6 @@ use std::{
 use async_channel::{Receiver, Sender};
 use blocking::unblock;
 
-use dwerg_settings::{Origin, Value, read_settings, user_file, write};
-
 use crate::{
     App, AppId, Catalog, Change, Engine, EngineKind, Environment, Error, Icon, Installed, Inventory, Job, Listing,
     Offer, OfferId, OnMachine, Outcome, Preferences, Reach, Record, Release, Removal, Scope, Source, SourceId,
@@ -126,8 +124,8 @@ impl Store {
         if env::var_os("DWERG_STORE_FAKE").is_some() {
             return fake::store(fake::Behaviour::default());
         }
-        let file = user_file(|name| env::var_os(name));
-        let preferences = file.map(|file| read_settings(&file, None).0.store.clone()).unwrap_or_default();
+        let file = Preferences::file(|name| env::var_os(name));
+        let preferences = file.map(|file| Preferences::read(&file)).unwrap_or_default();
         Self::of(Environment::of_process(), preferences)
     }
 
@@ -199,17 +197,14 @@ impl Store {
         *self.0.chosen() = (preferences, engine);
     }
 
-    /// The same, and writes it into the user's settings.
+    /// The same, and writes it into the user's file.
     pub fn save(&self, preferences: Preferences) -> Result<(), Error> {
-        let failed = |error: &dyn std::fmt::Display| Error::failed("Settings", error);
-        let file = user_file(|name| env::var_os(name)).ok_or_else(|| failed(&"there is no folder for them"))?;
-        self.save_in(&file, preferences)
+        let file = Preferences::file(|name| env::var_os(name));
+        self.save_in(&file.ok_or_else(|| Error::failed("Settings", "there is no folder for them"))?, preferences)
     }
 
     fn save_in(&self, file: &Path, preferences: Preferences) -> Result<(), Error> {
-        // What the store does now can have been chosen only for a while.
-        let saved = read_settings(file, None).0.store.clone();
-        write_choice(file, &saved, &preferences)?;
+        preferences.write(file)?;
         self.prefer(preferences);
         Ok(())
     }
@@ -830,107 +825,24 @@ fn instead(text: &str, word: &str, by: &str) -> String {
     new + &text[from..]
 }
 
-/// Writes what is different into the user's settings, all of it at once: a process can end between two writes, and half of a
-/// choice is another one.
-fn write_choice(file: &Path, before: &Preferences, now: &Preferences) -> Result<(), Error> {
-    let failed = |error: &dyn std::fmt::Display| Error::failed("Settings", error);
-    let value = |of: Result<Value, _>| of.map_err(|error| failed(&error));
-    let spec_file = now.spec_file.as_ref().map(|file| Value::from(file.as_str()));
-    let changes = [
-        ("engine", before.engine != now.engine, Some(value(Value::try_from(now.engine))?)),
-        ("spec-list", before.spec_list != now.spec_list, Some(value(Value::try_from(now.spec_list))?)),
-        ("spec-file", before.spec_file != now.spec_file, spec_file),
-    ];
-    let changes: Vec<_> = changes.into_iter().filter(|(_, is_other, _)| *is_other).collect();
-    if changes.is_empty() {
-        return Ok(());
-    }
-    let change = |said: Option<Value>| {
-        // Without a section of the user's own this is what a configuration manager declares, which is not the user's choice.
-        let own = said.filter(|_| *read_settings(file, None).0.origin("store") == Origin::User);
-        let is_there = own.is_some();
-        let mut section = own.and_then(|own| own.as_table().cloned()).unwrap_or_default();
-        for (key, _, value) in &changes {
-            match value {
-                Some(value) => section.insert((*key).into(), value.clone()),
-                None => section.remove(*key),
-            };
-        }
-        (is_there || !section.is_empty()).then_some(Value::Table(section))
-    };
-    write(file, "store", change).map(drop).map_err(|error| failed(&error))
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
-    use std::sync::atomic::{AtomicBool, Ordering};
-
     use super::*;
-
-    #[test]
-    fn a_choice_is_saved_whole_and_nobody_ever_reads_a_half_of_it() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("settings.toml");
-        let old = "# mine\n[store]\n# by hand\nengine = \"direct\"\n\n[motion]\n";
-        fs::write(&file, old).unwrap();
-        let before = read_settings(&file, None).0.store.clone();
-        let now = Preferences {
-            engine: StoreEngine::FormalSpec,
-            spec_file: Some("hosts/desk/apps.star".into()),
-            spec_list: StoreList::User,
-        };
-        let is_over = AtomicBool::new(false);
-        let seen = std::thread::scope(|scope| {
-            let reader = scope.spawn(|| {
-                let mut seen = Vec::new();
-                while !is_over.load(Ordering::Acquire) {
-                    let text = fs::read_to_string(&file).unwrap();
-                    if seen.last() != Some(&text) {
-                        seen.push(text);
-                    }
-                }
-                seen
-            });
-            let saved = write_choice(&file, &before, &now);
-            is_over.store(true, Ordering::Release);
-            saved.unwrap();
-            reader.join().unwrap()
-        });
-        let new = fs::read_to_string(&file).unwrap();
-        assert!(seen.iter().all(|text| *text == old || *text == new), "{seen:?}");
-        assert_eq!(read_settings(&file, None).0.store, now);
-        assert!(new.contains("# mine") && new.contains("# by hand") && new.contains("[motion]"), "{new}");
-
-        write_choice(&file, &now, &Preferences { spec_file: None, ..now.clone() }).unwrap();
-        assert_eq!(read_settings(&file, None).0.store, Preferences { spec_file: None, ..now });
-    }
 
     #[test]
     fn a_choice_that_was_tried_before_is_still_saved() {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("settings.toml");
+        let file = dir.path().join("store.toml");
         let store = fake::store(fake::Behaviour::default());
         let direct = Preferences { engine: StoreEngine::Direct, ..Preferences::default() };
         store.prefer(direct.clone());
         store.save_in(&file, direct.clone()).unwrap();
-        assert_eq!(read_settings(&file, None).0.store, direct);
+        assert_eq!(Preferences::read(&file), direct);
         store.prefer(Preferences::default());
         store.save_in(&file, direct.clone()).unwrap();
-        assert_eq!((read_settings(&file, None).0.store.clone(), store.preferences()), (direct.clone(), direct));
-    }
-
-    #[test]
-    fn a_first_choice_makes_the_file_with_nothing_but_that() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("dwerg/settings.toml");
-        let direct = Preferences { engine: StoreEngine::Direct, ..Preferences::default() };
-        write_choice(&file, &direct, &direct).unwrap();
-        assert!(!file.exists(), "nothing was chosen");
-        write_choice(&file, &Preferences::default(), &direct).unwrap();
-        let text = fs::read_to_string(&file).unwrap();
-        assert!(text.contains("engine") && !text.contains("spec"), "{text}");
+        assert_eq!((Preferences::read(&file), store.preferences()), (direct.clone(), direct));
     }
 
     #[test]
