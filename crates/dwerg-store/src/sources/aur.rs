@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::{
-    AurFacts, Environment, Error, Installed, Kind, Listing, Offer, OfferId, OnMachine, Reach, Source, SourceId,
-    SourceInfo, environment,
+    AurFacts, Error, Installed, Kind, Listing, Offer, OfferId, OnMachine, Reach, Source, SourceId, SourceInfo,
+    environment,
     sources::{
         alpm::{Alpm, Package, compare, is_name},
         distro::plain,
@@ -65,19 +65,19 @@ struct Answer {
 
 /// The AUR.
 pub struct Aur {
-    environment: Arc<Environment>,
+    hardware: Arc<crate::processor::Hardware>,
     alpm: Arc<Alpm>,
 }
 
 impl Aur {
     /// The one that a machine asks.
-    pub fn new(environment: Arc<Environment>, alpm: Arc<Alpm>) -> Self {
-        Self { environment, alpm }
+    pub fn new(hardware: Arc<crate::processor::Hardware>, alpm: Arc<Alpm>) -> Self {
+        Self { hardware, alpm }
     }
 
     fn ask(&self, path: &[&str], query: &[(&str, &str)]) -> Result<Answer, Error> {
         let wrong = |error: &dyn std::fmt::Display| Error::failed("AUR", error);
-        let mut url = Url::parse(&self.environment.aur).map_err(|error| wrong(&error))?;
+        let mut url = Url::parse(&self.hardware.environment.aur).map_err(|error| wrong(&error))?;
         url.path_segments_mut().map_err(|()| wrong(&"no address"))?.extend(["rpc", "v5"]).extend(path);
         url.query_pairs_mut().extend_pairs(query);
         serde_json::from_slice(&web::get(url.as_str(), LARGEST)?).map_err(|error| wrong(&error))
@@ -102,7 +102,7 @@ impl Aur {
 
     /// The script that builds a package with the files that belong to it, as an archive.
     pub fn snapshot(&self, base: &str) -> Result<Vec<u8>, Error> {
-        web::get(&format!("{}/cgit/aur.git/snapshot/{base}.tar.gz", self.environment.aur), LARGEST)
+        web::get(&format!("{}/cgit/aur.git/snapshot/{base}.tar.gz", self.hardware.environment.aur), LARGEST)
     }
 
     /// What is installed and in no repository.
@@ -113,7 +113,7 @@ impl Aur {
     }
 
     fn file(&self) -> std::path::PathBuf {
-        self.environment.cache.join("aur.json")
+        self.hardware.environment.cache.join("aur.json")
     }
 
     /// What the AUR said of the packages of this machine when it was asked last.
@@ -135,6 +135,7 @@ fn listing(info: Info) -> Listing {
     let offer = Offer {
         id: OfferId { source: SourceId::Aur, reference: package.name.clone() },
         source_name: "AUR".into(),
+        support: crate::Support::Unknown,
         installation: None,
         repository: None,
         version: Some(package.version.clone()),
@@ -142,6 +143,7 @@ fn listing(info: Info) -> Listing {
         installed_size: None,
         installed: None,
         aur: Some(AurFacts {
+            base: info.package_base,
             votes: info.num_votes,
             maintainer: info.maintainer,
             out_of_date: info.out_of_date,
@@ -153,6 +155,28 @@ fn listing(info: Info) -> Listing {
 }
 
 impl Source for Aur {
+    fn support(&self, offer: &Offer, _reach: Reach) -> crate::Support {
+        let name = offer.id.name();
+        let base = match &offer.aur {
+            Some(info) => info.base.clone(),
+            None => {
+                let info = self.info(&[name]).unwrap_or_default().into_iter().find(|info| info.name == name);
+                let Some(info) = info else { return crate::Support::Unknown };
+                info.package_base
+            }
+        };
+        if !is_name(&base) {
+            return crate::Support::Unknown;
+        }
+        let Ok(mut url) = Url::parse(&format!("{}/cgit/aur.git/plain/.SRCINFO", self.hardware.environment.aur)) else {
+            return crate::Support::Unknown;
+        };
+        url.query_pairs_mut().append_pair("h", &base);
+        let Ok(bytes) = web::get(url.as_str(), 1 << 20) else { return crate::Support::Unknown };
+        let Ok(text) = std::str::from_utf8(&bytes) else { return crate::Support::Unknown };
+        self.hardware.support(&SourceId::Aur, &architectures(text, &base, name))
+    }
+
     fn info(&self) -> Vec<SourceInfo> {
         vec![SourceInfo { id: SourceId::Aur, name: "AUR".into() }]
     }
@@ -225,5 +249,43 @@ impl Aur {
         let text = serde_json::to_vec(&known.values().collect::<Vec<_>>());
         let text = text.map_err(|error| Error::failed("dwerg-store", error))?;
         environment::write(&self.file(), &text).map_err(|error| Error::failed("dwerg-store", error))
+    }
+}
+
+fn architectures<'a>(text: &'a str, base: &str, name: &str) -> Vec<&'a str> {
+    let (mut common, mut own) = (Vec::new(), Vec::new());
+    let mut recipe = None;
+    let mut package = None;
+    for line in text.lines() {
+        let Some((key, value)) = line.trim().split_once('=') else { continue };
+        let value = value.trim();
+        match key.trim() {
+            "pkgbase" => recipe = Some(value),
+            "pkgname" if package == Some(name) => break,
+            "pkgname" => package = Some(value),
+            "arch" if package.is_none() => common.push(value),
+            "arch" if package == Some(name) => own.push(value),
+            _ => {}
+        }
+    }
+    if recipe != Some(base) || package != Some(name) {
+        return Vec::new();
+    }
+    if own.is_empty() { common } else { own }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn processor_support_of_a_split_recipe() {
+        let text = "pkgbase = tools\n\tarch = x86_64\n\tarch = aarch64\npkgname = editor\npkgname = player\n\tarch = x86_64\npkgname = docs\n arch = any\n";
+        assert_eq!(architectures(text, "tools", "editor"), ["x86_64", "aarch64"]);
+        assert_eq!(architectures(text, "tools", "player"), ["x86_64"]);
+        assert_eq!(architectures(text, "tools", "docs"), ["any"]);
+        assert!(architectures(text, "tools", "missing").is_empty());
+        assert!(architectures(text, "other", "player").is_empty());
+        assert!(architectures("pkgbase = a\npkgname = a\n", "a", "a").is_empty());
     }
 }

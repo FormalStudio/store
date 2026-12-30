@@ -84,11 +84,17 @@ impl Picks {
         let mut packages = HashMap::new();
         for app in catalog.iter().filter(|a| a.kind == Kind::Desktop) {
             available.extend(categories(app));
-            if app.installed().is_some() {
+            // Flatpak can list names and one-line summaries before it has any AppStream data.
+            let summary_only = app.icon.is_none()
+                && !pictured(app)
+                && app.categories.is_empty()
+                && app.releases.is_empty()
+                && app.offers.iter().all(|o| matches!(o.id.source, SourceId::Flatpak(_)));
+            if summary_only || app.installed().is_some() || app.offers.iter().all(|o| o.support.incompatible()) {
                 continue;
             }
             local.push(app);
-            for offer in &app.offers {
+            for offer in app.offers.iter().filter(|o| !o.support.incompatible()) {
                 match &offer.id.source {
                     SourceId::Flatpak(remote) if rankings.flathub.contains(remote) => {
                         flatpaks.insert(offer.id.name(), app);
@@ -338,6 +344,31 @@ mod tests {
         picks.image_failed(&id);
         assert!(picks.featured.is_empty());
         assert_eq!(picks.rows.iter().flat_map(|row| &row.apps).filter(|app| app.id == id).count(), 1);
+    }
+
+    #[test]
+    fn a_remote_summary_or_an_incompatible_build_cannot_fill_explore() {
+        let mut apps = desktop();
+        for app in &mut apps {
+            let app = Arc::make_mut(app);
+            if app.name == "Spotify" {
+                app.offers.truncate(1);
+                app.icon = None;
+                app.categories.clear();
+                app.releases.clear();
+                app.screenshots.clear();
+            } else {
+                for offer in &mut app.offers {
+                    offer.support = dwerg_store::Support::Unsupported;
+                }
+            }
+        }
+        let lists = Rankings {
+            flathub: vec!["flathub".into()],
+            popular: vec!["com.spotify.Client".into()],
+            ..Default::default()
+        };
+        assert!(Picks::new(&apps, &lists, 100).empty());
     }
 
     #[test]

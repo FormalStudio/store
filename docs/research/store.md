@@ -100,6 +100,25 @@ The fixtures in `crates/dwerg-store/tests/collections` keep selected fields and 
 | The version in the RPC can be older than what a script builds, and a file can be named after another package than it holds, so `.PKGINFO` is read before it is installed | `PKGBUILD(5)`, "pkgver()" |
 | makepkg refuses root and writes `<name>-<version>-<release>-<arch>.pkg.tar.zst` into `PKGDEST`, with a `-debug` one beside it where the script has debug symbols | `makepkg(8)`, a build in a container |
 
+## Processor support
+
+| Fact | Source |
+| --- | --- |
+| The repository has `%ARCH%` in each package’s `desc`. `any` works on both processors. | `pacman -Si bash`, `pacman -Si aurora-flatpak-gl-x86_64` |
+| The AUR RPC gives the package base. The recipe lists `arch` once per architecture, with overrides for split packages. FEX does not change the architectures makepkg accepts. | `/cgit/aur.git/plain/.SRCINFO?h=<PackageBase>`, [SRCINFO(5)](https://man.archlinux.org/man/SRCINFO.5.en), [makepkg(8)](https://man.archlinux.org/man/makepkg.8) |
+| The root device tree has a list of strings separated by NUL. On Apple silicon it includes `apple,arm-platform`. | `tr '\0' '\n' </proc/device-tree/compatible` |
+| Flatpak can list a remote for an architecture outside its default list. Compare the same app and branch in the same installation. A full reference selects the build. | `flatpak remote-ls --app --arch=x86_64 --columns=ref flathub`, [Flatpak command reference](https://docs.flatpak.org/en/latest/flatpak-command-reference.html) |
+| A registered interpreter must survive the sandbox mount namespace. FEXServer resolves and mounts the configured x86 image. | [binfmt_misc](https://docs.kernel.org/admin-guide/binfmt-misc.html), [FEX registration](https://github.com/FEX-Emu/FEX/blob/main/Data/binfmts/FEX-x86_64.conf.in), `FEXGetConfig --current-rootfs` |
+| On Aurora a 16 KiB kernel with `user4k=on` lets FEX request 4 KiB pages. The loader and FEX must be at the same path inside the sandbox. | [FEX on Aurora](https://github.com/aurora-silicon/alarm-aurora/blob/main/packages/fex-emu/README.aurora) |
+| Flatpak installs a required runtime. Its GL branches come from `[Extension org.freedesktop.Platform.GL]` in the runtime’s metadata. GNOME 50 uses Freedesktop 25.08. | `flatpak remote-info --show-runtime` for the app, `--show-metadata` for the runtime |
+| The ARM graphics remote has no x86 build. The x86 package supplies trees for 25.08 and 26.08. A pacman hook bundles the interpreter, exports the trees and installs the extensions system-wide. | [Package](https://github.com/aurora-silicon/alarm-aurora/blob/main/packages/aurora-flatpak-gl-x86_64/PKGBUILD), [hook](https://github.com/aurora-silicon/alarm-aurora/blob/main/packages/aurora-flatpak-gl/70-aurora-flatpak-gl-x86_64.hook), [enable_x86](https://github.com/aurora-silicon/alarm-aurora/blob/main/packages/aurora-flatpak-gl/aurora-flatpak-gl) |
+
+The graphics provider table follows the interpreter path, which the sandbox must
+reproduce. Look up the package and its providers in the enabled repositories. Recheck
+the extension after installation. A host that can execute x86 programs can still
+lack support inside Flatpak. On other systems with upstream FEX, require Flatpak to
+advertise x86_64 support. Never infer support from the name of the app.
+
 ## FormalSpec
 
 All of it is in `docs/shell-install.md` in formalspec, "For an app store".

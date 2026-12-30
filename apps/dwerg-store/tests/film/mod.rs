@@ -87,15 +87,15 @@ fn local_pictures(catalog: &Catalog, pictures: &Pictures, preview: &Path) -> Arc
     Arc::new(Catalog::new(catalog.sources.clone(), entries, &machine))
 }
 
-fn front_page(catalog: &Catalog, pictures: &Pictures) -> Vec<Arc<Entry>> {
+fn front_page(catalog: &Catalog, game: &Entry) -> Vec<Arc<Entry>> {
     let mut entries = catalog.apps().to_vec();
     for entry in &mut entries {
         if matches!(&entry.icon, Some(Artwork::Named(_))) {
             Arc::make_mut(entry).icon = None;
         }
     }
+    entries.push(Arc::new(game.clone()));
     for (id, name, summary, category, verified) in [
-        ("com.play0ad.zeroad", "0 A.D.", "A real-time strategy game of ancient warfare", "Game", false),
         ("org.kde.optiimage", "OptiImage", "Image optimizer to reduce the size of images", "Graphics", false),
         ("org.gnome.TwentyFortyEight", "2048", "Obtain the 2048 tile", "Game", false),
         ("com.usebottles.bottles", "Bottles", "Run Windows software", "Utility", true),
@@ -106,7 +106,7 @@ fn front_page(catalog: &Catalog, pictures: &Pictures) -> Vec<Arc<Entry>> {
         let mut offer = catalog.get(&AppId("com.spotify.Client".into())).unwrap().offers[0].clone();
         offer.id.reference = id.into();
         offer.verified = verified;
-        let mut app = Entry {
+        let app = Entry {
             id: AppId(id.into()),
             name: name.into(),
             summary: summary.into(),
@@ -115,18 +115,6 @@ fn front_page(catalog: &Catalog, pictures: &Pictures) -> Vec<Arc<Entry>> {
             offers: vec![offer],
             ..Default::default()
         };
-        if id == "com.play0ad.zeroad" {
-            let folder = Path::new("tests/pictures/0ad").canonicalize().unwrap();
-            app.icon = Some(Artwork::Web(pictures.show(&folder.join("icon.png"))));
-            app.screenshots.push(dwerg_store::Screenshot {
-                caption: None,
-                images: vec![dwerg_store::Image {
-                    url: pictures.show(&folder.join("1.png")),
-                    width: 1248,
-                    height: 702,
-                }],
-            });
-        }
         entries.push(Arc::new(app));
     }
     entries
@@ -186,14 +174,65 @@ fn desktop(narrow: bool, wide: bool) -> (HeadlessAppContext, GpuiHost, WindowHan
     (cx, host, window, news)
 }
 
+fn game(pictures: &Pictures) -> Entry {
+    use dwerg_store::{Image, Kind, Link, Release, Screenshot, SourceId};
+    let files = Path::new("tests/pictures/0ad").canonicalize().unwrap();
+    let captions = [
+        "Maurya village with buildings and farms",
+        "Carthaginian biremes in a tranquil cove",
+        "Republican Roman village in a desert setting",
+        "Cycladic archipelago with six small islands",
+    ];
+    let screenshots = captions
+        .iter()
+        .enumerate()
+        .map(|(i, caption)| Screenshot {
+            caption: Some((*caption).into()),
+            images: vec![Image { url: pictures.show(&files.join(format!("{}.png", i + 1))), width: 1248, height: 702 }],
+        })
+        .collect();
+    let id = AppId("com.play0ad.zeroad".into());
+    let offer = Offer {
+        id: OfferId {
+            source: SourceId::Flatpak("flathub".into()),
+            reference: format!("app/{id}/{}/stable", std::env::consts::ARCH),
+        },
+        source_name: "Flathub".into(),
+        installation: None,
+        repository: None,
+        version: Some("0.28.0".into()),
+        download_size: Some(1_899_525_512),
+        installed_size: Some(3_690_634_240),
+        installed: None,
+        aur: None,
+        verified: true,
+        support: Support::Native,
+    };
+    Entry {
+        id, kind: Kind::Desktop, name: "0 A.D.".into(), summary: "Real-time strategy game".into(),
+        developer: Some("Wildfire Games".into()), icon: Some(Artwork::Web(pictures.show(&files.join("icon.png")))),
+        description: vec![Block::Paragraph("Lead one of fifteen ancient civilizations through war and trade. Build a settlement, gather resources and train an army to defend it.".into()),
+            Block::Paragraph("Each civilization has its own architecture, military units and technologies, from the Roman Republic to the Maurya Empire.".into())],
+        screenshots, categories: vec!["Game".into(), "StrategyGame".into()], license: Some("GPL-2.0+ and CC-BY-SA".into()),
+        links: [("homepage", "https://play0ad.com/"), ("vcs-browser", "https://gitea.wildfiregames.com/0ad/0ad"),
+            ("bugtracker", "https://gitea.wildfiregames.com/0ad/0ad/issues/"), ("donation", "https://play0ad.com/community/donate/")]
+            .into_iter().map(|(kind, url)| Link { kind: kind.into(), url: url.into() }).collect(),
+        releases: vec![
+            Release { version: "0.28.0".into(), date: Some(1_771_200_000), notes: vec![Block::Paragraph("Boiorix adds the German tribes as a playable faction, changes civilian units and includes fonts for Chinese, Japanese and Korean.".into())] },
+            Release { version: "0.27.1".into(), date: Some(1_752_364_800), notes: vec![Block::Paragraph("Fixes rendering, performance and multiplayer issues.".into())] },
+        ],
+        age: Some(14), offers: vec![offer], ..Default::default()
+    }
+}
+
 fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, preview: &Path) {
     let (mut cx, host, window, news) = desktop(narrow, wide);
     let News::Loaded(initial) = news.recv_blocking().unwrap() else { unreachable!() };
     let catalog = local_pictures(&initial, pictures, preview);
-    let front = front_page(&catalog, pictures);
+    let game = game(pictures);
+    let front = front_page(&catalog, &game);
     let (width, height) = dimensions(narrow, wide);
-    let mut layout = layout::Layout::new(width, height);
-    layout.width = (width - 2. * layout.margin).min(1280.);
+    let layout = layout::Layout::new(width, height, 1280.);
     let (_, width, height) = layout.preview();
     for app in &front {
         if let Some(shot) = app.screenshots.first()
@@ -417,14 +456,30 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, preview: &P
             if wide {
                 assert_eq!(capture.dimensions(), (3380, 2780));
             }
-            let size = if narrow {
-                "-narrow"
-            } else if wide {
+            let size = if wide {
                 "-wide"
+            } else if narrow {
+                "-narrow"
             } else {
                 ""
             };
             capture.save(out.join(format!("{name}{size}-{suffix}.png"))).unwrap();
+            if name == "game" && suffix == "dark" {
+                for control in ["picture-0", "viewer-page-1", "close-picture"] {
+                    cx.update(|cx| {
+                        host.update(cx, |app| {
+                            let node = app.node_with_id(window.id(), control).unwrap().0;
+                            app.perform(node, &nd::test::SemanticAction::Click).unwrap();
+                        })
+                    });
+                    settle(&mut cx);
+                }
+                cx.update(|cx| {
+                    host.update(cx, |app| {
+                        assert!(app.node_with_id(window.id(), "picture-1").is_some());
+                    })
+                });
+            }
             if name == "built" && suffix == "dark" {
                 let previous = cx.update(|cx| {
                     host.update(cx, |app| {
@@ -490,6 +545,15 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, preview: &P
             }
         }
     };
+    print("game", &|v, cx| {
+        let game = game.clone();
+        let id = game.id.clone();
+        let offer = game.offers[0].id.clone();
+        v.catalog = Arc::new(Catalog::new(vec![], vec![Listing { app: game, aliases: vec![] }], &[]));
+        v.show(Page::App(id), cx);
+        use dwerg_store::Permission::*;
+        v.details.access.insert(offer, vec![Network, Audio, X11, Graphics]);
+    });
     let details = |view: &mut View, cx: &mut Context<View>| view.show(Page::App(id.clone()), cx);
     print("explore", &|_, _| {});
     for name in ["first-start", "catalogue-offline", "missing-metadata"] {
@@ -523,12 +587,80 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, preview: &P
     print("explore-next", &|_, _| {});
     print("back", &|_, _| {});
     print("app", &details);
+    for (name, support, index) in [
+        ("processor-arm", Support::Arm, 0),
+        ("processor-apple", Support::AppleSilicon, 0),
+        (
+            "processor-fex",
+            Support::Fex(Box::new(dwerg_store::FexPlan {
+                graphics: Some(dwerg_store::Download {
+                    name: "aurora-flatpak-gl-x86_64".into(),
+                    size: Some(37_416_199),
+                }),
+                runtime: Some(dwerg_store::Download {
+                    name: "org.freedesktop.Platform/x86_64/25.08".into(),
+                    size: Some(260_300_000),
+                }),
+                branch: Some("25.08".into()),
+                dependencies: vec![],
+            })),
+            1,
+        ),
+        ("processor-no-fex", Support::MissingFex, 1),
+        ("processor-no-graphics", Support::MissingGraphics, 1),
+        ("processor-no-runtime", Support::MissingRuntime, 1),
+        ("processor-no-root", Support::MissingRoot, 1),
+        ("processor-pages", Support::MissingPages, 1),
+        ("processor-x86", Support::X86Only, 1),
+        ("processor-arm-only", Support::ArmOnly, 1),
+        ("processor-unknown", Support::Unknown, 0),
+        ("processor-other", Support::Unsupported, 0),
+        ("processor-aur", Support::X86Only, 1),
+    ] {
+        print(name, &|v, cx| {
+            let mut entry = if name == "processor-aur" {
+                (**catalog.get(&AppId("com.spotify.Client".into())).unwrap()).clone()
+            } else {
+                (**app).clone()
+            };
+            if name == "processor-fex" {
+                entry.offers[0].support = Support::AppleSilicon;
+                entry.offers[1].download_size = Some(160_600_000);
+            }
+            entry.offers[index].support = support.clone();
+            let selected = entry.offers[index].id.clone();
+            let page = Page::App(entry.id.clone());
+            v.catalog = Arc::new(Catalog::new(vec![], vec![Listing { app: entry, aliases: vec![] }], &[]));
+            v.show(page, cx);
+            v.source = Some(selected);
+        });
+    }
     print("formal-install", &|v, cx| {
         v.store = spec.clone();
         details(v, cx);
     });
     print("aur", &|v, cx| {
-        v.show(Page::App(AppId("com.spotify.Client".into())), cx);
+        let id = AppId("com.spotify.Client".into());
+        let mut app = (**catalog.get(&id).unwrap()).clone();
+        app.license = Some("Proprietary".into());
+        app.developer = Some("Spotify".into());
+        app.releases.clear();
+        let package = &mut app.offers[1];
+        package.version = Some("1:1.3.12.2781-1".into());
+        package.download_size = None;
+        package.installed_size = None;
+        let facts = package.aur.as_mut().unwrap();
+        facts.votes = 276;
+        facts.modified = Some(1_796_741_665);
+        let mut other = package.clone();
+        other.id.reference = "spotify-dev".into();
+        other.version = Some("1.3.12.2781-1".into());
+        let facts = other.aur.as_mut().unwrap();
+        facts.votes = 26;
+        facts.modified = Some(1_797_673_631);
+        app.offers.push(other);
+        v.catalog = Arc::new(Catalog::new(vec![], vec![Listing { app, aliases: vec![] }], &[]));
+        v.show(Page::App(id), cx);
         v.source = v.current().map(|app| app.offers[1].id.clone());
     });
     print("search", &|v, cx| {
@@ -753,8 +885,8 @@ fn pictures() {
     ::image::open("tests/pictures/caldera-light.webp").unwrap().thumbnail_exact(1024, 640).save(&preview).unwrap();
     let pictures = Pictures::serve();
     render(photos.path(), false, false, &pictures, &preview);
-    render(photos.path(), false, true, &pictures, &preview);
     render(photos.path(), true, false, &pictures, &preview);
+    render(photos.path(), false, true, &pictures, &preview);
 
     let files = std::fs::read_dir(photos.path()).unwrap().map(|f| f.unwrap().path()).collect::<Vec<_>>();
     let selected = std::env::var("STORE_SHOTS_ONLY").ok();
@@ -768,6 +900,7 @@ fn pictures() {
             "first-start",
             "catalogue-offline",
             "missing-metadata",
+            "game",
             "updates",
             "partial-offline",
             "focused-retry",
@@ -793,13 +926,14 @@ fn pictures() {
     };
     for name in required {
         for scheme in ["light", "dark"] {
-            let widths = if matches!(name, "explore" | "first-start" | "catalogue-offline" | "missing-metadata") {
-                &["", "-narrow", "-wide"][..]
-            } else if matches!(name, "offline" | "error" | "loading" | "empty") {
-                &[""][..]
-            } else {
-                &["", "-narrow"][..]
-            };
+            let widths =
+                if matches!(name, "game" | "explore" | "first-start" | "catalogue-offline" | "missing-metadata") {
+                    &["", "-narrow", "-wide"][..]
+                } else if matches!(name, "offline" | "error" | "loading" | "empty") {
+                    &[""][..]
+                } else {
+                    &["", "-narrow"][..]
+                };
             for width in widths {
                 let file = photos.path().join(format!("{name}{width}-{scheme}.png"));
                 assert!(file.is_file(), "missing {}", file.display());

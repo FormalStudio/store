@@ -1,5 +1,9 @@
-use dwerg_store::{App as Entry, EngineKind, Error, Offer, OfferId, Reach, Removal, SourceId, StoreList, Update};
+use dwerg_store::{
+    App as Entry, Block, EngineKind, Error, Kind, Offer, OfferId, Permission, Reach, Release, Removal, SourceId,
+    StoreList, Support, Update,
+};
 use nd::prelude::*;
+use std::collections::HashMap;
 
 use crate::{Change, View, layout::*, transaction::Notice};
 
@@ -13,8 +17,12 @@ fn size_of(bytes: u64) -> String {
     }
 }
 
-fn source(offer: &Offer) -> String {
+fn source(app: &Entry, offer: &Offer) -> String {
     let mut name = offer.source_name.clone();
+    if app.offers.iter().any(|other| other.id != offer.id && other.id.source == offer.id.source) {
+        name.push_str(", ");
+        name.push_str(offer.id.name());
+    }
     if let Some(installation) = offer.installation {
         name.push_str(match installation {
             Reach::User => " (user)",
@@ -30,29 +38,186 @@ fn source(offer: &Offer) -> String {
     name
 }
 
-fn facts(app: &Entry, offer: &Offer, cx: &App) -> Div {
-    let mut group = h_flex().flex_wrap().gap(px(24.)).w_full();
-    for (name, value) in [
-        ("Developer", app.developer.clone()),
-        ("Licence", app.license.clone()),
-        ("Download", offer.download_size.map(size_of)),
-        ("On disk", offer.installed_size.map(size_of)),
-        ("Age rating", app.age.map(|age| format!("{age}+"))),
-        ("AUR votes", offer.aur.as_ref().map(|a| a.votes.to_string())),
-    ] {
+pub(crate) fn processor_text(support: &Support, source: &SourceId) -> Option<&'static str> {
+    Some(match support {
+        Support::Native => return None,
+        Support::Arm => "Runs natively on ARM.",
+        Support::AppleSilicon => "Runs natively on Apple silicon.",
+        Support::Fex(_) => "x86 only. Runs through FEX.",
+        Support::MissingFex => "x86 only. FEX isn’t set up on this computer.",
+        Support::MissingRoot => "x86 only. FEX needs an x86 system image.",
+        Support::MissingGraphics => "x86 only. The Flatpak graphics extension for FEX is missing.",
+        Support::MissingRuntime => "x86 only. The required Flatpak runtime is unavailable.",
+        Support::MissingPages => "x86 only. FEX needs 4 KB memory pages.",
+        Support::X86Only if *source == SourceId::Aur => "x86 only. Can’t build on this computer.",
+        Support::X86Only => "x86 only. Can’t run on this computer.",
+        Support::ArmOnly => "ARM only. Can’t run on this computer.",
+        Support::Unsupported => "Can’t run on this computer.",
+        Support::Unknown => "Processor support unknown.",
+    })
+}
+
+#[derive(Default)]
+pub(crate) struct Details {
+    pub(crate) access: HashMap<OfferId, Vec<Permission>>,
+    pub(crate) enlarged: bool,
+    pictures: ShelfHandle,
+    developer: ShelfHandle,
+    similar: ShelfHandle,
+    expanded: bool,
+    older: bool,
+}
+
+fn date(stamp: i64) -> Option<String> {
+    chrono::DateTime::from_timestamp(stamp, 0).map(|d| d.format("%-d %b %Y").to_string())
+}
+
+fn license_name(raw: &str) -> &'static str {
+    if matches!(raw, "LicenseRef-proprietary" | "LicenseRef-Proprietary" | "Proprietary" | "proprietary") {
+        return "Proprietary";
+    }
+    let free =
+        |req: &spdx::LicenseReq| req.license.id().is_some_and(|id| id.is_fsf_free_libre() || id.is_osi_approved());
+    let expression = raw.replace(" and ", " AND ").replace(" or ", " OR ");
+    if expression.split(" AND ").all(|term| {
+        matches!(term, "CC-BY" | "CC-BY-SA")
+            || spdx::Expression::parse_mode(term, spdx::ParseMode::LAX).is_ok_and(|expr| expr.evaluate(free))
+    }) {
+        "Free software"
+    } else {
+        "Licence"
+    }
+}
+
+fn facts(app: &Entry, offer: &Offer, processor: Option<&'static str>, width: f32, cx: &App) -> Option<Div> {
+    let last = offer.aur.as_ref().and_then(|a| a.modified).or_else(|| app.releases.first()?.date);
+    let mut tiles = Vec::new();
+    let mut add = |glyph, title: &'static str, value: Option<String>| {
         if let Some(value) = value {
-            group = group.child(v_flex().gap(px(4.)).child(note(name, cx)).child(text(value)));
+            let caption = h_flex()
+                .items_center()
+                .gap(px(6.))
+                .child(icon(glyph, 16.).text_color(cx.theme().text.secondary))
+                .child(note(title, cx));
+            tiles.push(
+                surface_box(cx)
+                    .min_w_0()
+                    .p(px(14.))
+                    .gap(px(7.))
+                    .child(caption)
+                    .child(text(value).font_weight(FontWeight::SEMIBOLD).w_full()),
+            );
+        }
+    };
+    add(Icon::Download, "Download", offer.download_size.map(size_of));
+    add(Icon::Disc3, "On disk", offer.installed_size.map(size_of));
+    if let Some(license) = &app.license {
+        if license_name(license) == "Proprietary" {
+            add(Icon::FileText, "Licence", Some("Proprietary".into()));
+        } else {
+            add(Icon::FileText, license_name(license), Some(license.clone()));
         }
     }
-    group
+    add(Icon::User, "Age rating", app.age.map(|age| format!("{age}+")));
+    add(Icon::Clock, "Last updated", last.and_then(date));
+    add(Icon::Settings, "Processor", processor.map(str::to_owned));
+    add(Icon::ThumbsUp, "AUR votes", offer.aur.as_ref().map(|a| a.votes.to_string()));
+    if tiles.is_empty() {
+        return None;
+    }
+    let columns = ((width + 12.) / 165.).floor().max(1.) as usize;
+    let columns = columns.min(tiles.len());
+    let tile = (width - 12. * (columns - 1) as f32) / columns as f32;
+    Some(
+        div()
+            .flex()
+            .flex_row()
+            .w_full()
+            .flex_wrap()
+            .gap(px(12.))
+            .children(tiles.into_iter().map(|t| t.w(px(tile.floor())))),
+    )
+}
+
+fn permission(item: &Permission) -> (Icon, String) {
+    use Permission::*;
+    let (symbol, line) = match item {
+        Network => (Icon::Globe, "Connect to the internet and your local network"),
+        Audio => (Icon::MicVocal, "Play audio and record from your microphone"),
+        X11 => (Icon::Eye, "See and control other X11 windows"),
+        Graphics => (Icon::Image, "Use your graphics processor"),
+        Devices => (Icon::Settings, "Use all devices connected to this computer"),
+        Input => (Icon::Hand, "Read input from devices such as your keyboard"),
+        Printing => (Icon::FileText, "Send documents to printers"),
+        SessionBus => (Icon::Share, "Talk directly to services in your session"),
+        SystemBus => (Icon::Settings, "Talk directly to system services"),
+        Files { location, read_only } => {
+            let place = match location.as_str() {
+                "host" => "files across this computer",
+                "home" => "files in your home folder",
+                "host-os" => "operating system files",
+                "host-etc" => "system settings files",
+                "xdg-documents" => "your Documents folder",
+                "xdg-download" => "your Downloads folder",
+                "xdg-pictures" => "your Pictures folder",
+                "xdg-videos" => "your Videos folder",
+                "xdg-music" => "your Music folder",
+                "xdg-desktop" => "your Desktop folder",
+                _ => location.as_str(),
+            };
+            let verb = if *read_only { "Read" } else { "Read and change" };
+            return (Icon::Folder, format!("{verb} {place}"));
+        }
+    };
+    (symbol, line.to_owned())
+}
+
+fn links(app: &Entry) -> Option<Div> {
+    let destinations = app
+        .links
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            let title = match item.kind.as_str() {
+                "homepage" => "Website",
+                "vcs-browser" | "vcs_browser" => "Source code",
+                "bugtracker" => "Report an issue",
+                "donation" => "Donate",
+                "help" => "Help",
+                _ => return None,
+            };
+            Some(link(format!("link-{i}"), title).url(item.url.clone()).focusable())
+        })
+        .collect::<Vec<_>>();
+    (!destinations.is_empty()).then(|| h_flex().w_full().flex_wrap().gap(px(16.)).children(destinations))
+}
+
+fn release(info: &Release, cx: &App) -> Div {
+    let title = h_flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(10.))
+        .child(text(info.version.clone()).font_weight(FontWeight::SEMIBOLD))
+        .children(info.date.and_then(date).map(|day| note(day, cx)));
+    v_flex().w_full().gap(px(8.)).child(title).child(paragraphs(&info.notes))
 }
 
 impl View {
     fn refusal_reason(&self, error: &Error) -> String {
-        let mut why = match error {
-            Error::NotFound(_) => "This version isn’t available from this source.".into(),
-            _ => crate::transaction::reason(error),
-        };
+        if let Error::Unsupported(why) = error
+            && self.support.iter().any(|(id, support)| {
+                processor_text(support, &id.source) == Some(why)
+                    || support
+                        .graphics_package()
+                        .is_some_and(|provider| *why == format!("Install {} before updating.", provider.name()))
+            })
+        {
+            return why.clone();
+        }
+        let mut why = crate::transaction::reason(error);
+        if matches!(error, Error::OldFormalSpec) {
+            return why;
+        }
         if !why.ends_with(['.', '!', '?']) {
             why.push('.');
         }
@@ -104,10 +269,19 @@ impl View {
 
     fn actions(&self, app: &Entry, offer: &Offer, cx: &Context<Self>) -> Div {
         let mut line = h_flex().flex_wrap().gap(px(12.)).items_center();
+        if offer.verified {
+            line = line.child(
+                h_flex()
+                    .gap(px(4.))
+                    .items_center()
+                    .child(icon(Icon::CircleCheck, 16.).text_color(cx.theme().accent))
+                    .child(note("Verified", cx)),
+            );
+        }
         if app.offers.len() == 1 {
-            line = line.child(text(source(offer)));
+            line = line.child(text(source(app, offer)));
         } else {
-            let choices = select("source", app.offers.iter().map(source))
+            let choices = select("source", app.offers.iter().map(|offer| source(app, offer)))
                 .tab_stop(!self.checking_removal)
                 .disabled(self.checking_removal)
                 .label("Source")
@@ -120,11 +294,13 @@ impl View {
         }
         let busy = self.running.is_some() || self.loading || self.checking_removal || self.settings.saving;
         let name = app.name.clone();
-        let target = offer.clone();
+        let mut target = offer.clone();
+        let support = self.support.get(&offer.id).unwrap_or(&offer.support);
+        target.support = support.clone();
         if offer.installed.is_none() && self.recorded.contains(&offer.id) {
             line = line.child(self.refresh_button(cx));
         } else if offer.installed.is_none() {
-            let busy = busy || self.checking || !self.scopes.contains_key(&offer.id);
+            let busy = busy || self.checking || support.incompatible() || !self.scopes.contains_key(&offer.id);
             let caption = if offer.id.source == SourceId::Aur { "Review PKGBUILD" } else { "Install" };
             line = line.child(button("install", caption).accent().tab_stop(!busy).disabled(busy).on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -151,12 +327,13 @@ impl View {
                 );
             }
         }
-        let actions = v_flex().gap(px(10.)).child(line).child(note(self.plan(offer), cx));
-        if matches!(self.refused.get(&offer.id), Some(Error::Spec(_) | Error::Failed { .. } | Error::TimedOut(_))) {
-            actions.child(h_flex().child(self.refresh_button(cx)))
-        } else {
-            actions
+        if matches!(
+            self.refused.get(&offer.id),
+            Some(Error::OldFormalSpec | Error::Spec(_) | Error::Failed { .. } | Error::TimedOut(_) | Error::Offline(_))
+        ) {
+            line = line.child(self.refresh_button(cx));
         }
+        line
     }
 
     pub(crate) fn request_removal(&mut self, name: String, offer: Offer, cx: &mut Context<Self>) {
@@ -229,63 +406,6 @@ impl View {
                 })
             });
         });
-    }
-
-    pub(crate) fn details(&self, app: &Entry, layout: Layout, cx: &Context<Self>) -> AnyElement {
-        let mut page = v_flex().gap(px(24.)).w_full().child(identity(app, true, cx).w_full());
-        let chosen = self
-            .source
-            .as_ref()
-            .and_then(|id| app.offers.iter().find(|o| &o.id == id))
-            .or_else(|| app.offers.iter().find(|o| o.installed.is_some() || self.recorded.contains(&o.id)))
-            .or_else(|| app.offers.first());
-        if let Some(offer) = chosen {
-            page = page.child(self.actions(app, offer, cx)).child(facts(app, offer, cx));
-        }
-        if let Some(shot) = app.screenshots.get(self.picture)
-            && let Some(view) = picture(shot, &app.name, layout.width - 24., if layout.narrow { 190. } else { 320. })
-        {
-            let mut gallery = surface_box(cx).p(px(12.)).gap(px(10.)).items_center().child(view);
-            let count = app.screenshots.len();
-            if count > 1 {
-                let previous = icon_button("previous", Icon::ChevronLeft)
-                    .focusable()
-                    .tooltip("Previous picture")
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.picture = (this.picture + count - 1) % count;
-                        cx.notify();
-                    }));
-                let next = icon_button("next", Icon::ChevronRight).focusable().tooltip("Next picture").on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.picture = (this.picture + 1) % count;
-                        cx.notify();
-                    }),
-                );
-                gallery = gallery.child(
-                    h_flex()
-                        .gap(px(12.))
-                        .justify_center()
-                        .items_center()
-                        .child(previous)
-                        .child(text(format!("{} of {count}", self.picture + 1)).tabular_nums())
-                        .child(next),
-                );
-            }
-            page = page.child(gallery);
-        }
-        if !app.description.is_empty() {
-            page = page.child(section("About").child(paragraphs(&app.description)));
-        }
-        if !app.releases.is_empty() {
-            let mut releases = section("Releases");
-            for release in &app.releases {
-                releases = releases
-                    .child(text(release.version.clone()).font_weight(FontWeight::SEMIBOLD))
-                    .child(paragraphs(&release.notes));
-            }
-            page = page.child(releases);
-        }
-        page.into_any_element()
     }
 
     pub(crate) fn updates(&self, cx: &Context<Self>) -> AnyElement {
@@ -379,6 +499,12 @@ impl View {
             .gap(px(6.))
             .child(identity(app, false, cx))
             .child(div().pl(px(58.)).child(note(version, cx)));
+        if !self.refused.contains_key(&update.offer)
+            && let Some(fact @ Support::Fex(_)) = self.support.get(&update.offer)
+            && let Some(message) = processor_text(fact, &update.offer.source)
+        {
+            info = info.child(div().pl(px(58.)).child(note(message, cx)));
+        }
         let mut action = None;
         if !update.together {
             if let Some(error) = self.refused.get(&update.offer) {
@@ -400,5 +526,340 @@ impl View {
                 this.source = Some(offer.clone());
             }));
         Some(h_flex().items_center().gap(px(12.)).child(info).children(action).child(open))
+    }
+}
+
+impl View {
+    fn gallery(&self, app: &Entry, width: f32, height: f32, cx: &Context<Self>) -> AnyElement {
+        let shots = &app.screenshots;
+        let enlarged = self.details.enlarged;
+        let peek = if enlarged || shots.len() == 1 {
+            0.
+        } else if width < 600. {
+            0.12
+        } else if width < 1100. {
+            0.34
+        } else {
+            0.24
+        };
+        let gap = if peek == 0. { 0. } else { 14. };
+        let side = width * (1. - peek) - gap;
+        let captions = shots.iter().any(|shot| shot.caption.is_some());
+        let aspect = shots
+            .first()
+            .and_then(|s| s.images.first())
+            .filter(|img| img.width != 0 && img.height != 0)
+            .map_or(16. / 9., |img| img.width as f32 / img.height as f32);
+        let h = if enlarged { height } else { (side / aspect).min(height) };
+        let slides = shots.iter().enumerate().map(|(i, shot)| {
+            let frame = h_flex()
+                .relative()
+                .w_full()
+                .h(px(h))
+                .items_center()
+                .justify_center()
+                .children(picture(shot, &app.name, side, h));
+            let frame = if enlarged {
+                frame
+            } else {
+                let open = move |this: &mut Self, cx: &mut Context<Self>| {
+                    this.details.enlarged = true;
+                    this.details.pictures.scroll_to_item(i);
+                    this.focus = Some(if this.current().is_some_and(|app| app.screenshots.len() > 1) {
+                        "viewer"
+                    } else {
+                        "close-picture"
+                    });
+                    cx.notify();
+                };
+                if i == self.details.pictures.current_page() {
+                    frame.child(
+                        button(format!("picture-{i}"), "")
+                            .borderless()
+                            .tooltip(format!("Enlarge picture {}", i + 1))
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .focusable()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| open(this, cx))),
+                    )
+                } else {
+                    frame.on_tap(cx.listener(move |this, _: &TapEvent, _, cx| open(this, cx)))
+                }
+            };
+            v_flex().size_full().pr(px(gap)).items_center().gap(px(8.)).child(frame).children(
+                shot.caption
+                    .as_ref()
+                    .filter(|_| i == self.details.pictures.current_page())
+                    .map(|caption| label(caption.clone()).secondary().lines(1)),
+            )
+        });
+        carousel(if enlarged { "viewer" } else { "screenshots" }, &self.details.pictures)
+            .label(format!("{} screenshots", app.name))
+            .peek(peek)
+            .height(h + if captions { 30. } else { 0. })
+            .children(slides)
+            .into_any_element()
+    }
+
+    pub(crate) fn viewer(&self, app: &Entry, width: f32, height: f32, cx: &Context<Self>) -> Div {
+        v_flex()
+            .size_full()
+            .p(px(16.))
+            .gap(px(12.))
+            .items_center()
+            .justify_center()
+            .role(nd::native::Role::Dialog, format!("{} screenshots", app.name))
+            .focus_scope(nd::dispatch::FocusScope { trap: true, dismiss_on_escape: false })
+            .child(self.gallery(app, width - 32., (height - 210.).max(100.), cx))
+            .child(
+                button("close-picture", "Close")
+                    .focusable()
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_picture(cx))),
+            )
+    }
+
+    pub(crate) fn close_picture(&mut self, cx: &mut Context<Self>) {
+        self.details.enlarged = false;
+        self.focus = Some(if self.current().is_some_and(|app| app.screenshots.len() == 1) {
+            "picture-0"
+        } else {
+            "screenshots"
+        });
+        cx.notify();
+    }
+
+    fn header_for_app(&self, app: &Entry, offer: Option<&Offer>, layout: Layout, cx: &Context<Self>) -> Div {
+        let words = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(px(4.))
+            .child(text(app.name.clone()).font_weight(FontWeight::BOLD).text_size(px(26.)).w_full())
+            .children(app.developer.as_ref().map(|name| text(name.clone()).font_weight(FontWeight::MEDIUM)))
+            .when(!app.summary.is_empty(), |d| d.child(note(app.summary.clone(), cx)));
+        let identity = h_flex()
+            .items_center()
+            .gap(px(16.))
+            .child(artwork(app, if layout.narrow { 64 } else { 88 }, cx))
+            .child(words);
+        let Some(offer) = offer else { return identity.w_full() };
+        let actions = self.actions(app, offer, cx);
+        let line = if layout.width < 820. {
+            v_flex().gap(px(14.)).child(identity.w_full()).child(actions.w_full())
+        } else {
+            h_flex().gap(px(20.)).items_center().child(identity.flex_1().min_w_0()).child(actions.max_w(relative(0.55)))
+        };
+        let mut actions = v_flex().gap(px(12.)).w_full().child(line.w_full());
+        let support = self.support.get(&offer.id).unwrap_or(&offer.support);
+        let missing = support.graphics_package().filter(|_| self.refused.contains_key(&offer.id));
+        if let Some(id) = missing
+            && let Some((entry, _)) = self.catalog.with_offer(&id)
+        {
+            let page = crate::Page::App(entry.id.clone());
+            actions = actions.child(h_flex().child(
+                button("view-graphics", format!("View {}", id.name())).focusable().on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        this.show(page.clone(), cx);
+                        this.source = Some(id.clone());
+                    },
+                )),
+            ));
+        }
+        if !support.incompatible() || offer.installed.is_some() {
+            actions = actions.child(label(self.plan(offer)).wraps().secondary().w_full());
+        }
+        if let Support::Fex(plan) = support
+            && self.scopes.contains_key(&offer.id)
+        {
+            let packages = plan.graphics.iter().chain(&plan.dependencies).map(|item| ("Graphics for everyone", item));
+            let runtimes = plan.runtime.iter().map(|item| ("Flatpak runtime", item));
+            for (kind, item) in packages.chain(runtimes) {
+                let size = item.size.map_or_else(String::new, |bytes| format!(" ({})", size_of(bytes)));
+                actions = actions.child(label(format!("{kind} · {}{size}", item.name)).wraps().secondary());
+            }
+        }
+        actions
+    }
+
+    fn information(&self, app: &Entry, offer: Option<&Offer>, layout: Layout, cx: &Context<Self>) -> Option<Div> {
+        let mut main = v_flex().gap(px(24.)).min_w_0();
+        let mut aside = v_flex().gap(px(24.)).min_w_0();
+        let mut has_aside = false;
+        if !app.description.is_empty() {
+            let mut about = section("About");
+            let first = &app.description[0];
+            let length: usize = app
+                .description
+                .iter()
+                .map(|block| match block {
+                    Block::Paragraph(line) => line.chars().count(),
+                    Block::List { items, .. } => items.iter().map(|item| item.chars().count()).sum(),
+                })
+                .sum();
+            let fold = app.description.len() > 2 || length > 380;
+            if fold && !self.details.expanded {
+                about = about.child(match first {
+                    Block::Paragraph(line) => label(line.clone()).lines(5).w_full().max_w(px(620.)).into_any_element(),
+                    Block::List { items, .. } => label(items.join(" · ")).lines(5).into_any_element(),
+                });
+            } else {
+                about = about.child(paragraphs(&app.description));
+            }
+            if fold {
+                about = about.child(
+                    h_flex().child(
+                        button("more-description", if self.details.expanded { "Show less" } else { "Read more" })
+                            .focusable()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.details.expanded = !this.details.expanded;
+                                cx.notify();
+                            })),
+                    ),
+                );
+            }
+            main = main.child(about);
+        }
+        if let Some((latest, rest)) = app.releases.split_first() {
+            let mut releases = section("What’s new").child(release(latest, cx));
+            if !rest.is_empty() {
+                let title = if self.details.older { "Hide older releases" } else { "Older releases" };
+                releases = releases.child(
+                    h_flex().child(
+                        button("older-releases", title)
+                            .icon(if self.details.older { Icon::ChevronUp } else { Icon::ChevronDown })
+                            .focusable()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.details.older = !this.details.older;
+                                cx.notify();
+                            })),
+                    ),
+                );
+                if self.details.older {
+                    releases = releases.children(rest.iter().map(|info| release(info, cx)));
+                }
+            }
+            aside = aside.child(releases);
+            has_aside = true;
+        }
+        let links = links(app);
+        let has_main = !app.description.is_empty() || links.is_some();
+        if let Some(links) = links {
+            main = main.child(links);
+        }
+        if let Some(items) = offer.and_then(|o| self.details.access.get(&o.id)).filter(|items| !items.is_empty()) {
+            let rows = items.iter().map(permission).map(|(symbol, line)| {
+                h_flex()
+                    .w_full()
+                    .gap(px(12.))
+                    .items_center()
+                    .child(icon(symbol, 18.))
+                    .child(label(line).wraps().flex_1().min_w_0())
+            });
+            aside = aside
+                .child(section("Flatpak permissions").child(surface_box(cx).p(px(18.)).gap(px(14.)).children(rows)));
+            has_aside = true;
+        }
+
+        match (has_main, has_aside) {
+            (false, false) => None,
+            (true, false) => Some(main.w_full()),
+            (false, true) => Some(aside.w_full()),
+            (true, true) if layout.width >= 880. => {
+                Some(h_flex().items_start().gap(px(40.)).w_full().child(main.flex_1()).child(aside.flex_1()))
+            }
+            _ => Some(main.w_full().child(aside.w_full())),
+        }
+    }
+
+    fn related(&self, app: &Entry, developer: bool, cx: &Context<Self>) -> Option<Div> {
+        let (heading, handle, key) = if developer {
+            (format!("More from {}", app.developer.as_ref()?), &self.details.developer, "developer")
+        } else {
+            ("Similar apps".into(), &self.details.similar, "similar")
+        };
+        let mut apps = self
+            .catalog
+            .apps()
+            .iter()
+            .filter(|other| {
+                if other.id == app.id || other.kind != Kind::Desktop {
+                    return false;
+                }
+                let same = app.developer.is_some() && app.developer == other.developer;
+                if developer {
+                    same
+                } else {
+                    !same
+                        && app.categories.iter().any(|category| {
+                            !matches!(category.as_str(), "GTK" | "Qt" | "GNOME" | "KDE")
+                                && other.categories.contains(category)
+                        })
+                }
+            })
+            .take(10)
+            .peekable();
+        apps.peek()?;
+        let cards = apps.map(|other| {
+            let id = other.id.clone();
+            surface_box(cx)
+                .relative()
+                .w(px(224.))
+                .h(px(124.))
+                .p(px(14.))
+                .gap(px(8.))
+                .child(
+                    h_flex()
+                        .gap(px(12.))
+                        .items_center()
+                        .child(artwork(other, 44, cx))
+                        .child(label(other.name.clone()).text_style(TextStyle::Headline).lines(2).flex_1()),
+                )
+                .child(label(other.summary.clone()).secondary().lines(2))
+                .child(
+                    button(format!("{key}-{id}"), "")
+                        .borderless()
+                        .tooltip(format!("View {}", other.name))
+                        .absolute()
+                        .inset_0()
+                        .size_full()
+                        .focusable()
+                        .on_click(
+                            cx.listener(move |this, _: &ClickEvent, _, cx| this.show(crate::Page::App(id.clone()), cx)),
+                        ),
+                )
+        });
+        Some(section(heading.clone()).child(shelf(key, handle).label(heading).gap(px(12.)).h(px(132.)).children(cards)))
+    }
+
+    pub(crate) fn selected_offer<'a>(&self, app: &'a Entry) -> Option<&'a Offer> {
+        self.source
+            .as_ref()
+            .and_then(|id| app.offers.iter().find(|o| &o.id == id))
+            .or_else(|| app.offers.iter().find(|o| o.installed.is_some() || self.recorded.contains(&o.id)))
+            .or_else(|| app.offers.first())
+    }
+
+    pub(crate) fn details(&self, app: &Entry, layout: Layout, cx: &Context<Self>) -> AnyElement {
+        let chosen = self.selected_offer(app);
+        v_flex()
+            .gap(px(20.))
+            .w_full()
+            .child(self.header_for_app(app, chosen, layout, cx))
+            .when(!app.screenshots.is_empty(), |page| page.child(self.gallery(app, layout.width, 560., cx)))
+            .children(chosen.and_then(|offer| {
+                let support = self.support.get(&offer.id).unwrap_or(&offer.support);
+                let processor = if self.checking && matches!(support, Support::Unknown | Support::Fex(_)) {
+                    None
+                } else if support.graphics_package().is_some() && self.refused.contains_key(&offer.id) {
+                    processor_text(&Support::MissingGraphics, &offer.id.source)
+                } else {
+                    processor_text(support, &offer.id.source)
+                };
+                facts(app, offer, processor, layout.width, cx)
+            }))
+            .children(self.information(app, chosen, layout, cx))
+            .children(self.related(app, true, cx))
+            .children(self.related(app, false, cx))
+            .into_any_element()
     }
 }

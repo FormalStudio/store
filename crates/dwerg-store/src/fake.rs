@@ -61,9 +61,15 @@ fn offer(source: SourceId, reference: &str, version: &str) -> Offer {
         SourceId::Flatpak(_) => ("Flathub", None),
         SourceId::Aur => ("AUR", None),
     };
-    let aur =
-        AurFacts { votes: 812, maintainer: Some("someone".into()), out_of_date: None, modified: Some(1_797_000_000) };
+    let aur = AurFacts {
+        base: reference.into(),
+        votes: 812,
+        maintainer: Some("someone".into()),
+        out_of_date: None,
+        modified: Some(1_797_000_000),
+    };
     Offer {
+        support: crate::Support::Native,
         aur: (source == SourceId::Aur).then_some(aur),
         id: OfferId { source, reference: reference.into() },
         source_name: source_name.into(),

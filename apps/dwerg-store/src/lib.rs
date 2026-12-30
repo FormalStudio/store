@@ -15,7 +15,7 @@ mod transaction;
 mod words;
 
 use async_channel::{Receiver, Sender};
-use dwerg_store::{App as Entry, AppId, Catalog, Error, Event, Offer, OfferId, Question, Rankings, Store};
+use dwerg_store::{App as Entry, AppId, Catalog, Error, Event, Offer, OfferId, Question, Rankings, Store, Support};
 use nd::prelude::*;
 use settings::Settings;
 use std::{
@@ -43,7 +43,8 @@ type Failures = Vec<(String, Error)>;
 
 pub enum News {
     Activate,
-    Availability(u64, HashMap<OfferId, Error>, HashMap<OfferId, dwerg_store::Scope>),
+    Availability(u64, HashMap<OfferId, Error>, HashMap<OfferId, dwerg_store::Scope>, HashMap<OfferId, Support>),
+    Permissions(u64, OfferId, Vec<dwerg_store::Permission>),
     Removal(u64, String, Box<Offer>, Result<dwerg_store::Removal, Error>),
     File(u64, String, Result<bool, Error>),
     Created(u64, Result<(), Error>),
@@ -58,7 +59,7 @@ pub enum News {
 struct History {
     page: Page,
     source: Option<OfferId>,
-    picture: usize,
+    details: details::Details,
     batches: usize,
     visible_bottom: f32,
 }
@@ -85,7 +86,7 @@ pub struct View {
     failure: Option<(Change, Error)>,
     batches: usize,
     source: Option<OfferId>,
-    picture: usize,
+    details: details::Details,
     confirmation: Option<(String, Offer, String)>,
     checking_removal: bool,
     page_request: u64,
@@ -93,6 +94,7 @@ pub struct View {
     checking: bool,
     refused: HashMap<OfferId, Error>,
     scopes: HashMap<OfferId, dwerg_store::Scope>,
+    support: HashMap<OfferId, Support>,
     recorded: HashSet<OfferId>,
     focus: Option<&'static str>,
     files_focused: bool,
@@ -226,7 +228,7 @@ fn start(cx: &mut App, store: Store, width: f32, height: f32, send: Sender<News>
             previous: vec![],
             batches: 1,
             source: None,
-            picture: 0,
+            details: details::Details::default(),
             confirmation: None,
             checking_removal: false,
             page_request: 0,
@@ -234,6 +236,7 @@ fn start(cx: &mut App, store: Store, width: f32, height: f32, send: Sender<News>
             checking: false,
             refused: HashMap::new(),
             scopes: HashMap::new(),
+            support: HashMap::new(),
             recorded: HashSet::new(),
             failure: None,
             opened: None,
@@ -300,28 +303,79 @@ impl View {
         self.availability_request += 1;
         self.refused.clear();
         self.scopes.clear();
+        self.support.clear();
         let offers: Vec<_> = match self.page {
             Page::App(_) => self
                 .current()
                 .into_iter()
                 .flat_map(|app| &app.offers)
-                .filter(|o| o.installed.is_none() && !self.recorded.contains(&o.id))
-                .map(|o| o.id.clone())
+                .filter(|o| {
+                    o.support == Support::Unknown
+                        || matches!(o.support, Support::Fex(_))
+                        || (o.installed.is_none() && !self.recorded.contains(&o.id))
+                })
+                .cloned()
                 .collect(),
-            Page::Updates => dwerg_store::updates(&self.catalog).into_iter().map(|u| u.offer).collect(),
+            Page::Updates => dwerg_store::updates(&self.catalog)
+                .into_iter()
+                .filter_map(|u| self.catalog.get(&u.app)?.offers.iter().find(|o| o.id == u.offer).cloned())
+                .collect(),
             _ => vec![],
         };
+        if let Some(app) = self.current() {
+            let flatpaks: Vec<_> = app
+                .offers
+                .iter()
+                .filter(|o| matches!(o.id.source, dwerg_store::SourceId::Flatpak(_)))
+                .cloned()
+                .collect();
+            if !flatpaks.is_empty() {
+                let (store, send, request) = (self.store.clone(), self.send.clone(), self.availability_request);
+                thread::spawn(move || {
+                    for offer in flatpaks {
+                        let access = store.permissions(&offer);
+                        let _ = send.send_blocking(News::Permissions(request, offer.id, access));
+                    }
+                });
+            }
+        }
         self.checking = !offers.is_empty();
         if self.checking && !self.settings.saving {
             let (store, send, request) = (self.store.clone(), self.send.clone(), self.availability_request);
             let updates = self.page == Page::Updates;
+            let recorded = self.recorded.clone();
             thread::spawn(move || {
                 let mut scopes = HashMap::new();
                 let mut refused = HashMap::new();
+                let mut support = HashMap::new();
                 if updates {
-                    refused.extend(store.update_refusals(&offers));
-                } else {
-                    for id in offers {
+                    let ids = offers.iter().map(|o| o.id.clone()).collect::<Vec<_>>();
+                    refused.extend(store.update_refusals(&ids));
+                }
+                for offer in offers {
+                    let fact = store.support(&offer);
+                    let id = offer.id;
+                    if let Some(provider) = fact.graphics_package() {
+                        if updates || offer.installed.is_some() {
+                            support.insert(id.clone(), fact);
+                            refused.insert(
+                                id,
+                                Error::Unsupported(format!("Install {} before updating.", provider.name())),
+                            );
+                            continue;
+                        }
+                        if let Err(error) = store.scope(&provider) {
+                            refused.insert(id.clone(), error);
+                            support.insert(id, fact);
+                            continue;
+                        }
+                    }
+                    support.insert(id.clone(), fact.clone());
+                    if fact.incompatible() {
+                        if updates && let Some(reason) = details::processor_text(&fact, &id.source) {
+                            refused.insert(id, Error::Unsupported(reason.into()));
+                        }
+                    } else if !updates && offer.installed.is_none() && !recorded.contains(&id) {
                         match store.scope(&id) {
                             Ok(scope) => {
                                 scopes.insert(id, scope);
@@ -332,7 +386,7 @@ impl View {
                         }
                     }
                 }
-                let _ = send.send_blocking(News::Availability(request, refused, scopes));
+                let _ = send.send_blocking(News::Availability(request, refused, scopes, support));
             });
         }
     }
@@ -340,12 +394,16 @@ impl View {
     pub fn hear(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
             News::Activate => cx.defer(App::reopen),
-            News::Availability(request, refused, scopes) if request == self.availability_request => {
+            News::Availability(request, refused, scopes, support) if request == self.availability_request => {
                 self.checking = false;
                 self.refused = refused;
                 self.scopes = scopes;
+                self.support = support;
             }
-            News::Availability(..) => return,
+            News::Permissions(request, id, access) if request == self.availability_request => {
+                self.details.access.insert(id, access);
+            }
+            News::Availability(..) | News::Permissions(..) => return,
             News::Removal(id, name, offer, result) if id == self.page_request => {
                 self.removal_route(name, *offer, result)
             }
@@ -430,7 +488,7 @@ impl View {
             self.previous.push(History {
                 page: self.page.clone(),
                 source: self.source.clone(),
-                picture: self.picture,
+                details: std::mem::take(&mut self.details),
                 batches: self.batches,
                 visible_bottom: 0.,
             });
@@ -458,9 +516,9 @@ impl View {
             self.packages = false;
         }
         self.page = page;
-        self.check_actions();
         self.source = None;
-        self.picture = 0;
+        self.details = details::Details::default();
+        self.check_actions();
         self.batches = 1;
 
         self.focus = (self.page == Page::Search).then_some("search");
@@ -468,10 +526,14 @@ impl View {
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
+        if self.details.enlarged && !self.reviewing() {
+            self.close_picture(cx);
+            return;
+        }
         self.leave_page();
         if let Some((id, _)) = self.question() {
             self.answer_key(id, false);
-        } else if let Some(History { page, source, picture, batches, visible_bottom }) = self.previous.pop() {
+        } else if let Some(History { page, source, details, batches, visible_bottom }) = self.previous.pop() {
             self.restore = (visible_bottom > 0.).then_some(visible_bottom - 1.);
             if self.page == Page::Search {
                 self.query.clear();
@@ -484,7 +546,7 @@ impl View {
             }
             self.check_actions();
             self.source = source;
-            self.picture = picture;
+            self.details = details;
             self.batches = batches;
             self.focus = (self.page == Page::Search).then_some("search");
         } else {
@@ -633,11 +695,13 @@ impl View {
 
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width = window.viewport_size().width;
-        let mut layout = layout::Layout::new(width, window.viewport_size().height);
-        if self.page == Page::Explore && !self.reviewing() && self.question().is_none() {
-            layout.width = (width - 2. * layout.margin).clamp(0., 1280.);
-        }
+        let viewport = window.viewport_size();
+        let cap = match self.page {
+            Page::Explore if !self.reviewing() && self.question().is_none() => 1280.,
+            Page::App(_) if !self.reviewing() => 1320.,
+            _ => 896.,
+        };
+        let layout = layout::Layout::new(viewport.width, viewport.height, cap);
         self.show_question(window, cx);
         if let Some(id) = self.focus.take() {
             window.focus(id);
@@ -646,9 +710,19 @@ impl Render for View {
         if !self.reviewing() {
             column = column.children(self.activity(layout.narrow, cx));
             if !(self.catalog.apps().is_empty() || self.page == Page::Explore && self.picks().empty()) {
-                let failed = self.failed.first().or_else(|| self.catalog.failed.first());
+                let shown = self
+                    .current()
+                    .and_then(|app| self.selected_offer(app))
+                    .filter(|offer| offer.installed.is_none() && !self.recorded.contains(&offer.id))
+                    .and_then(|offer| self.refused.get(&offer.id));
+                let failed =
+                    self.failed.iter().chain(&self.catalog.failed).find(|(_, error)| {
+                        !matches!((error, shown), (Error::OldFormalSpec, Some(Error::OldFormalSpec)))
+                    });
                 if let Some((name, error)) = failed {
-                    let notice = if matches!(error, Error::Offline(_)) {
+                    let notice = if matches!(error, Error::OldFormalSpec) {
+                        Notice::new("FormalSpec", transaction::reason(error))
+                    } else if matches!(error, Error::Offline(_)) {
                         Notice::new("You’re offline", format!("Couldn’t reach {name}."))
                     } else {
                         Notice::new(
@@ -691,6 +765,11 @@ impl Render for View {
                         .pt(px(8.))
                         .pb(px(20.)),
                 );
+        } else if self.details.enlarged
+            && !self.reviewing()
+            && let Some(app) = self.current()
+        {
+            column = column.child(self.viewer(app, viewport.width, viewport.height, cx));
         } else {
             column = column.child(layout::page(div().id(self.page_id()), layout, self.body(layout, cx), restore, cx));
         }

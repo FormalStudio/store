@@ -4,7 +4,7 @@ use std::thread;
 use dwerg_store::{EngineKind, Preferences as Options, Store, StoreEngine, StoreList};
 use nd::{native::Role, prelude::*};
 
-use crate::{News, Notice, Page, View};
+use crate::{News, Notice, Page, View, transaction::reason};
 
 pub(crate) struct Settings {
     pub(crate) available: bool,
@@ -43,7 +43,7 @@ impl Settings {
         }
         match result {
             Ok(exists) => self.exists = Some(exists),
-            Err(error) => self.error = Some(format!("Couldn’t check {file}. {error}")),
+            Err(error) => self.error = Some(format!("Couldn’t check {file}. {}", reason(&error))),
         }
     }
 
@@ -55,7 +55,7 @@ impl Settings {
                 self.created = true;
                 self.error = None;
             }
-            Err(error) => self.error = Some(format!("Couldn’t create {}. {error}", self.file())),
+            Err(error) => self.error = Some(format!("Couldn’t create {}. {}", self.file(), reason(&error))),
         }
     }
 
@@ -139,11 +139,11 @@ impl View {
                 }
             }
             Err(error) if self.page == Page::Settings => {
-                self.settings.error = Some(format!("Couldn’t save settings. {error}"));
+                self.settings.error = Some(format!("Couldn’t save settings. {}", reason(&error)));
             }
             Err(error) => {
                 self.dismiss();
-                self.notice = Some(Notice::new("Couldn’t save settings.", error.to_string()));
+                self.notice = Some(Notice::new("Couldn’t save settings.", reason(&error)));
             }
         }
         self.check_actions();

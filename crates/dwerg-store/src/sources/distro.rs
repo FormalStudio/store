@@ -3,31 +3,32 @@
 use std::{collections::HashSet, path::PathBuf, sync::Arc};
 
 use crate::{
-    App, AppId, Environment, Error, Installed, Inventory, Kind, Link, Listing, Offer, OfferId, OnMachine, Reach,
-    Source, SourceId, SourceInfo,
+    App, AppId, Error, Installed, Inventory, Kind, Link, Listing, Offer, OfferId, OnMachine, Reach, Source, SourceId,
+    SourceInfo,
     appstream::{self, Icons},
     sources::alpm::{Alpm, Package, compare},
 };
 
 /// All repositories that pacman has.
 pub struct Distro {
-    environment: Arc<Environment>,
+    hardware: Arc<crate::processor::Hardware>,
     alpm: Arc<Alpm>,
 }
 
 impl Distro {
     /// Those of a machine.
-    pub fn new(environment: Arc<Environment>, alpm: Arc<Alpm>) -> Self {
-        Self { environment, alpm }
+    pub fn new(hardware: Arc<crate::processor::Hardware>, alpm: Arc<Alpm>) -> Self {
+        Self { hardware, alpm }
     }
 
     fn name(&self) -> String {
-        self.environment.os("NAME").unwrap_or_else(|| "Packages".into())
+        self.hardware.environment.os("NAME").unwrap_or_else(|| "Packages".into())
     }
 
     /// The files in which the distribution describes its apps.
     fn catalogs(&self) -> Vec<PathBuf> {
-        let folders = ["usr/share/swcatalog/xml", "var/lib/swcatalog/xml"].map(|it| self.environment.system(it));
+        let folders =
+            ["usr/share/swcatalog/xml", "var/lib/swcatalog/xml"].map(|it| self.hardware.environment.system(it));
         let files = folders.iter().filter_map(|folder| folder.read_dir().ok()).flatten().flatten();
         let mut files: Vec<_> = files.map(|file| file.path()).filter(|file| is_catalog(file)).collect();
         files.sort();
@@ -60,6 +61,25 @@ fn license(package: &Package) -> Option<String> {
 }
 
 impl Source for Distro {
+    fn support(&self, offer: &Offer, _reach: Reach) -> crate::Support {
+        if offer.support != crate::Support::Unknown {
+            return offer.support.clone();
+        }
+        let name = offer.id.name();
+        if let Ok(repositories) = self.alpm.repositories()
+            && let Some(package) = repositories.get(name)
+        {
+            return self.hardware.support(&SourceId::Distro, &[&package.architecture]);
+        }
+        if offer.installed.is_some()
+            && let Ok(local) = self.alpm.local()
+            && let Some(package) = local.iter().find(|package| package.name == name)
+        {
+            return self.hardware.support(&SourceId::Distro, &[&package.architecture]);
+        }
+        crate::Support::Unknown
+    }
+
     fn info(&self) -> Vec<SourceInfo> {
         vec![SourceInfo { id: SourceId::Distro, name: self.name() }]
     }
@@ -68,6 +88,7 @@ impl Source for Distro {
         let repositories = self.alpm.repositories()?;
         let source_name = self.name();
         let offer = |package: &Package| Offer {
+            support: self.hardware.support(&SourceId::Distro, &[&package.architecture]),
             id: OfferId { source: SourceId::Distro, reference: package.name.clone() },
             source_name: source_name.clone(),
             installation: None,
@@ -79,11 +100,11 @@ impl Source for Distro {
             aur: None,
             verified: false,
         };
-        let icons = Icons::Origins(self.environment.system("usr/share/swcatalog/icons"));
+        let icons = Icons::Origins(self.hardware.environment.system("usr/share/swcatalog/icons"));
         let mut described = HashSet::new();
         let mut listings = Vec::new();
         for file in self.catalogs() {
-            let components = match appstream::read(&file, &icons, &self.environment.languages) {
+            let components = match appstream::read(&file, &icons, &self.hardware.environment.languages) {
                 Ok(components) => components,
                 // The packages are there without it.
                 Err(error) => {

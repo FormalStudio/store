@@ -31,7 +31,7 @@ opens settings, Escape and Alt+Left go back. Tab follows the reading order. Icon
 The scroll view fades to the window colour over 16 px at each end, with enough padding to show the
 first and last controls in full.
 
-Give Explore up to 1280 px across and other pages up to 896. Centre the content
+Give Explore up to 1280 px across, app details up to 1320 and other pages up to 896. Centre the content
 with side margins of at least 32 px, 16 below 660. Leave 24 between
 sections, 12 between neighbours and 4 between a title and its summary. The desktop supplies
 the palette, accent and UI face. App name 26 bold, section 18 bold, row name 15 bold,
@@ -42,7 +42,9 @@ Native controls use the desktop motion setting. Pictures stay still even with mo
 ## Finding an app
 
 * **Explore.** Use desktop apps from the local catalogue. An installation from any source
-  rules an app out of Featured and the short lists. Keep it in its categories. Wait only
+  rules an app out of Featured and the short lists. Keep it in its categories.
+  Omit known incompatible builds from recommendations. Keep entries that have
+  only a Flatpak summary in search until the catalogue adds more information. Wait only
   for the local catalogue. A ranking can change the order but cannot add an app, a picture
   or a source. Show each app once on the page.
   * **Featured.** Start with the first twelve popular apps with screenshots. If there
@@ -55,6 +57,8 @@ Native controls use the desktop motion setting. Pictures stay still even with mo
     Advance every eight seconds. Pause on hover and keyboard focus, in inactive
     windows and when the desktop requests reduced motion.
     If a screenshot fails, move that app to Other apps and remove its slide.
+    Let the carousel and shelves scroll to the pane edges. Their side insets
+    include all space outside the centred content, even after it reaches its cap.
   * **Categories.** One shelf of labelled icon buttons opens the full lists. Follow the
     [desktop menu categories](https://specifications.freedesktop.org/menu/latest/category-registry.html).
     Music & video matches AudioVideo, Audio or Video, even when the required parent tag
@@ -175,13 +179,13 @@ read the launcher from its list of installed files and use the desktop entry's I
 After the first local load the Store checks catalogue ages on a worker. For each
 enabled Flatpak remote with no AppStream XML or a last check over 12 hours ago,
 it runs `flatpak update --appstream` and `flatpak remote-ls --app --columns=application`
-for that remote and installation. Flatpak contacts the configured remote for its
+with the native architecture for that remote and installation. Flatpak contacts the configured remote for its
 catalogue and summary. For each pacman repository with no list newer than one hour,
 the Store requests `<repository>.db` from its configured mirrors, trying at most
 four. It looks at both pacman's sync database and the Store's own cache, and writes
 only to the latter. Fresh lists need no catalogue request. A startup check never
 sends the installed package names to the AUR. The explicit refresh still checks
-for updates from all sources.
+for updates from all sources and reads both Flatpak architectures.
 
 These are the only requests for rankings. Each is a GET with the Store's fixed user
 agent. The addresses never include the query, installed software, locale, processor,
@@ -200,6 +204,42 @@ while refreshing until it reaches seven days old. Ignore corrupt, oversized or e
 answers. Never wait for a request before showing the page. AppStream supplies all
 artwork. As on the app page, the image loader can request the screenshot URL and
 remote icon URLs from those entries. It adds no ranking or installation data.
+
+## Processor support
+
+Show one line of secondary text below the selected source and version. Keep it in the
+reading order before the installation plan. Changing the source changes the line and
+the action together. Keep the picker available even when a build cannot be installed.
+In Updates show the same warning or FEX line below the version, including for a batch.
+Other lists open the app page and have no Install action.
+
+| Build on this computer | Text |
+| --- | --- |
+| Native on ARM | Runs natively on ARM. |
+| Native on Apple silicon | Runs natively on Apple silicon. |
+| Native on x86 | Omit the line. |
+| x86 Flatpak on ARM with FEX | x86 only. Runs through FEX. |
+| No working interpreter | x86 only. FEX isn’t set up on this computer. |
+| No root filesystem | x86 only. FEX needs an x86 system image. |
+| No 4 KiB mode | x86 only. FEX needs 4 KB memory pages. |
+| No sandbox support | x86 only. The Flatpak graphics extension for FEX is missing. |
+| Missing runtime | x86 only. The required Flatpak runtime is unavailable. |
+| x86 build without a working route | x86 only. Can’t run on this computer. |
+| x86 recipe on ARM, even with FEX | x86 only. Can’t build on this computer. |
+| ARM build on x86 | ARM only. Can’t run on this computer. |
+| Other incompatible build | Can’t run on this computer. |
+| No answer | Processor support unknown. |
+
+Disable installation and updates for incompatible builds. Leave Remove available.
+An unknown result leaves the decision to the package manager. The line is text in the
+accessibility tree and wraps at the same width as the plan.
+
+When the Store can supply the missing graphics support, show the FEX line. Before
+Install, list each extra download with its size under the plan. Say which package
+installs graphics for everyone and which runtime Flatpak installs. Leave out what is
+already installed. Install the package first with the selected engine. If the engine
+refuses it, link to the package and keep Install disabled. Never select another source
+to get around a refusal.
 
 ## Changes
 
@@ -256,7 +296,7 @@ absolute output directory under `artifacts/` to choose where to write the pictur
 comma-separated list of screen names to capture just those screens. A missing
 renderer or set of pictures fails the test. Render both schemes with motion reduced
 at 1040 × 760 and the principal pages at 360 × 760. Explore, first start, failed fetch
-and missing repository data also run at 1690 × 1390. The carousel test opens the next
+and missing repository data, along with the game detail page, also run at 1690 × 1390. The carousel test opens the next
 slide and checks the page number. It uses local screenshots of 0 A.D. and a wallpaper
 preview. The headless renderer is a
 locked test dependency. After fetching dependencies, `apps/dwerg-store/tests/film/run`

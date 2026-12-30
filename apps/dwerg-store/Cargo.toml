@@ -11,6 +11,8 @@ name = "dwerg-store"
 path = "src/main.rs"
 
 [dependencies]
+chrono.workspace = true
+spdx.workspace = true
 async-channel.workspace = true
 async-io.workspace = true
 dwerg-store.workspace = true

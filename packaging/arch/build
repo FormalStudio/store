@@ -53,6 +53,12 @@ def check_files(package):
     files = {line for line in said if not line.endswith("/") and not line.startswith(".")}
     if files != FILES:
         raise SystemExit(f"{package.name} has other files than it should: {sorted(files ^ FILES)}")
+    desktop = box("bsdtar", "-xOf", f"target/packages/{package.name}", "usr/share/applications/org.dwerg.Store.desktop")
+    if any(line.startswith(("OnlyShowIn=", "NotShowIn=")) for line in desktop.splitlines()):
+        raise SystemExit("The Store must appear on every desktop")
+    info = box("bsdtar", "-xOf", f"target/packages/{package.name}", ".PKGINFO").splitlines()
+    if "depend = polkit" not in info:
+        raise SystemExit("The Store needs polkit to install system packages")
 
 
 def main():

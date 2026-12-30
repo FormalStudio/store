@@ -193,12 +193,15 @@ fn explore_category_details_and_sources(cx: &mut TestApp) {
     store.ready();
     store.check_names();
     let page = store.text();
-    for phrase in ["GPL-3.0-or-later", "78.4 MB", "264.0 MB", "Releases", "1 of 3", "everyone"] {
+    for phrase in ["GPL-3.0-or-later", "78.4 MB", "264.0 MB", "What’s new", "Free software", "everyone"] {
         assert!(page.contains(phrase), "{phrase} missing in {page}");
     }
-    store.click("previous");
-    assert!(store.text().contains("3 of 3"));
-    store.click("next");
+    assert!(store.node("screenshots").name.contains("page 1 of 3"));
+    store.click("picture-0");
+    store.node("viewer");
+    store.act(&Back);
+    store.node("screenshots");
+    store.node("link-0");
     store.emit("source", SelectChanged { index: 1 });
     assert!(store.text().contains("Installs a Flatpak for this user."));
     assert!(!store.node("source").value.unwrap().contains("(user)"));
@@ -1114,12 +1117,46 @@ fn failed_removal_check_can_retry_and_unmanaged_removal_is_refused(cx: &mut Test
 }
 
 #[nd::test]
+fn old_formalspec_and_other_refusals_never_print_program_output(cx: &mut TestApp) {
+    let (mut store, engine) = recorded_window(cx, true);
+    for (error, expected) in [
+        (Error::OldFormalSpec, "too old for the Store"),
+        (Error::Spec("Build failed\nerror: unrecognized subcommand 'where'".into()), "Check the spec file"),
+        (Error::Failed { program: "fspec".into(), said: "Usage: fspec".into() }, "check the configuration"),
+        (Error::Busy, "Another app"),
+        (Error::Offline("Usage: flatpak".into()), "Reconnect"),
+    ] {
+        *engine.place_error.lock().unwrap() = Some(error);
+        store.click("app-org.inkscape.Inkscape");
+        store.ready();
+        let text = store.text();
+        assert!(text.contains(expected) && !text.contains("Usage:") && !text.contains("subcommand"), "{text}");
+        assert!(!store.node("install").enabled);
+        store.act(&Back);
+    }
+}
+
+#[nd::test]
+fn the_app_explains_an_old_formalspec_once_even_when_the_catalogue_reports_it(cx: &mut TestApp) {
+    let (mut store, engine) = recorded_window(cx, true);
+    let mut catalog = (*async_io::block_on(fake::store(Behaviour::default()).load())).clone();
+    catalog.failed.push(("FormalSpec".into(), Error::OldFormalSpec));
+    store.hear(News::Loaded(Arc::new(catalog)));
+    assert!(store.text().contains("too old for the Store"));
+    *engine.place_error.lock().unwrap() = Some(Error::OldFormalSpec);
+    store.click("app-org.inkscape.Inkscape");
+    store.ready();
+    assert_eq!(store.text().matches("too old for the Store").count(), 1);
+    store.node("refresh");
+}
+
+#[nd::test]
 fn checking_creating_and_resolving_a_spec_file_can_fail(cx: &mut TestApp) {
     let (mut store, engine) = recorded_window(cx, true);
     *engine.place_error.lock().unwrap() = Some(Error::Spec("Couldn’t resolve the list.".into()));
     store.click("app-org.inkscape.Inkscape");
     store.ready();
-    assert!(store.text().contains("Couldn’t resolve the list.") && !store.node("install").enabled);
+    assert!(store.text().contains("Check the spec file in Store settings.") && !store.node("install").enabled);
     store.node("refresh");
     store.act(&Preferences);
     store.wait(|n| matches!(n, News::File(_, _, Err(_))));
@@ -1211,7 +1248,10 @@ fn failed_save_and_leaving_or_closing_during_save() {
     store.act(&Back);
     store.wait(|n| matches!(n, News::Saved(_, Err(_))));
     let message = store.text();
-    assert!(message.contains("Couldn’t save settings.") && message.contains("Settings failed:"), "{message}");
+    assert!(
+        message.contains("Couldn’t save settings.") && message.contains("write to the settings folder"),
+        "{message}"
+    );
     store.click("notice");
     store.act(&Preferences);
     store.emit("formal", Toggled { checked: false });
@@ -1453,4 +1493,167 @@ fn first_start_names_the_wait_and_a_failed_catalogue_can_be_retried(cx: &mut Tes
     store.key("refresh", "enter");
     store.wait(|n| matches!(n, News::Loaded(_)));
     assert!(store.text().contains("Featured"));
+}
+
+#[nd::test]
+fn installed_and_upgradable_offers_have_different_actions(cx: &mut TestApp) {
+    let mut store = StoreWindow::new(cx, false);
+    store.click("category-Network");
+    store.click("app-org.mozilla.firefox");
+    assert!(store.node("remove").enabled);
+    assert!(store.node("see-updates").enabled);
+    assert!(store.text().contains("151.0-1"));
+    store.act(&Back);
+    store.act(&Back);
+    store.click("category-Utility");
+    store.click("app-org.gnome.Boxes");
+    assert!(store.node("remove").enabled);
+    assert!(nd::test::by_test_id(store.cx, store.window.id(), "see-updates").is_none());
+    store.check_names();
+}
+
+#[test]
+fn gallery_and_disclosures_follow_the_catalogue() {
+    let source = async_io::block_on(fake::store(Behaviour::default()).load());
+    for count in 0..=1 {
+        let mut cx = TestApp::new();
+        let mut app = (**source.get(&dwerg_store::AppId("org.inkscape.Inkscape".into())).unwrap()).clone();
+        app.screenshots.truncate(count);
+        app.description.push(dwerg_store::Block::Paragraph("The last paragraph".into()));
+        let mut older = app.releases[0].clone();
+        older.version = "1.4.0".into();
+        app.releases.push(older);
+        let catalog = Catalog::new(vec![], vec![dwerg_store::Listing { app, aliases: vec![] }], &[]);
+        let (backend, _) = support::recorded(Arc::new(catalog));
+        let (window, news) = open(&mut cx, backend);
+        let mut store = StoreWindow { cx: &mut cx, window, news };
+        store.wait(|n| matches!(n, News::Loaded(_)));
+        store.click("app-org.inkscape.Inkscape");
+        store.ready();
+        assert!(store.node("install").enabled);
+        assert!(nd::test::by_test_id(store.cx, store.window.id(), "screenshots-page-0").is_none());
+        if count == 0 {
+            assert!(nd::test::by_test_id(store.cx, store.window.id(), "screenshots").is_none());
+        } else {
+            store.click("picture-0");
+            store.node("viewer");
+            store.click("close-picture");
+        }
+        assert!(!store.text().contains("The last paragraph"));
+        assert!(!store.text().contains("1.4.0"));
+        store.click("more-description");
+        store.click("older-releases");
+        assert!(store.text().contains("The last paragraph"));
+        assert!(store.text().contains("1.4.0"));
+        store.check_names();
+    }
+}
+
+#[nd::test]
+fn the_source_menu_distinguishes_two_aur_packages(cx: &mut TestApp) {
+    let source = async_io::block_on(fake::store(Behaviour::default()).load());
+    let mut app = (**source.get(&dwerg_store::AppId("com.spotify.Client".into())).unwrap()).clone();
+    let mut dev = app.offers[1].clone();
+    dev.id.reference = "spotify-dev".into();
+    app.offers.push(dev);
+    let catalog = Catalog::new(vec![], vec![dwerg_store::Listing { app, aliases: vec![] }], &[]);
+    let (backend, _) = support::recorded(Arc::new(catalog));
+    let (window, news) = open(cx, backend);
+    let mut store = StoreWindow { cx, window, news };
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    store.click("app-com.spotify.Client");
+    store.ready();
+    for (index, package) in [(1, "spotify"), (2, "spotify-dev")] {
+        store.emit("source", SelectChanged { index });
+        let value = store.node("source").value.unwrap();
+        assert!(value.starts_with(&format!("AUR, {package} ")), "{value}");
+    }
+}
+
+#[nd::test]
+fn processor_support_follows_the_selected_source(cx: &mut TestApp) {
+    use dwerg_store::Support;
+    let catalog = async_io::block_on(fake::store(Behaviour::default()).load());
+    let mut app = (**catalog.get(&dwerg_store::AppId("org.inkscape.Inkscape".into())).unwrap()).clone();
+    app.offers[0].support = Support::AppleSilicon;
+    app.offers[1].support = Support::X86Only;
+    let catalog = Catalog::new(vec![], vec![dwerg_store::Listing { app, aliases: vec![] }], &[]);
+    let (backend, _) = support::with_spec(Arc::new(catalog), false);
+    let (window, news) = open(cx, backend);
+    let mut store = StoreWindow { cx, window, news };
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    store.click("app-org.inkscape.Inkscape");
+    store.ready();
+    assert!(
+        nd::test::tree(store.cx, store.window.id()).iter().any(|node| node.name == "Runs natively on Apple silicon.")
+    );
+    assert!(store.node("install").enabled);
+    store.emit("source", SelectChanged { index: 1 });
+    assert!(store.text().contains("x86 only. Can’t run on this computer."));
+    assert!(!store.text().contains("Runs natively") && !store.text().contains("Installs a Flatpak"));
+    assert!(!store.node("install").enabled && store.node("source").enabled);
+    store.emit("source", SelectChanged { index: 0 });
+    assert!(store.node("install").enabled);
+}
+
+#[nd::test]
+fn processor_support_shows_the_downloads_before_install(cx: &mut TestApp) {
+    use dwerg_store::{Download, FexPlan, Support};
+    let catalog = async_io::block_on(fake::store(Behaviour::default()).load());
+    let mut app = (**catalog.get(&dwerg_store::AppId("org.inkscape.Inkscape".into())).unwrap()).clone();
+    app.offers[1].support = Support::Fex(Box::new(FexPlan {
+        graphics: Some(Download { name: "graphics-provider".into(), size: Some(37_420_000) }),
+        runtime: Some(Download { name: "org.freedesktop.Platform/x86_64/25.08".into(), size: Some(260_300_000) }),
+        ..FexPlan::default()
+    }));
+    let catalog = Catalog::new(vec![], vec![dwerg_store::Listing { app, aliases: vec![] }], &[]);
+    let (backend, _) = support::with_spec(Arc::new(catalog), false);
+    let (window, news) = open(cx, backend);
+    let mut store = StoreWindow { cx, window, news };
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    store.click("app-org.inkscape.Inkscape");
+    store.ready();
+    assert!(!store.text().contains("graphics-provider"));
+    store.emit("source", SelectChanged { index: 1 });
+    for line in [
+        "x86 only. Runs through FEX.",
+        "graphics-provider (37.4 MB)",
+        "org.freedesktop.Platform/x86_64/25.08 (260.3 MB)",
+        "Installs a Flatpak",
+    ] {
+        assert!(store.text().contains(line), "{}", store.text());
+    }
+    assert!(store.node("install").enabled);
+}
+
+#[nd::test]
+fn processor_support_excludes_incompatible_updates(cx: &mut TestApp) {
+    use dwerg_store::{Listing, SourceId, Support};
+    let mut machine = support::packages(3);
+    machine[0].id.source = SourceId::Flatpak("flathub".into());
+    machine[0].id.reference = "app/libexample00/x86_64/stable".into();
+    machine[1].id.source = SourceId::Aur;
+    let catalog = Catalog::new(vec![], vec![], &machine);
+    let entries = catalog
+        .apps()
+        .iter()
+        .map(|app| {
+            let mut app = (**app).clone();
+            if app.offers[0].id == machine[0].id {
+                app.offers[0].support = Support::MissingFex;
+            }
+            Listing { app, aliases: vec![] }
+        })
+        .collect();
+    let (backend, spec) = support::recorded(Arc::new(Catalog::new(vec![], entries, &machine)));
+    let (window, news) = open(cx, backend);
+    let mut store = StoreWindow { cx, window, news };
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    store.emit("pages", SelectChanged { index: 2 });
+    store.ready();
+    assert!(store.text().contains("x86 only. FEX isn’t set up on this computer."));
+    assert!(store.text().contains("Update others"));
+    store.click("update-all");
+    store.finished();
+    assert_eq!(*spec.calls.lock().unwrap(), ["update libexample01", "update libexample02"]);
 }

@@ -11,12 +11,23 @@ pub(crate) struct Layout {
     pub margin: f32,
 }
 
+#[test]
+fn horizontal_rows_reach_both_pane_edges_even_when_content_is_capped() {
+    for (width, cap, margin) in [(360., 1280., 16.), (1040., 1280., 32.), (1690., 1280., 205.), (1690., 1320., 185.)] {
+        let layout = Layout::new(width, 760., cap);
+        assert!((layout.margin - margin).abs() < f32::EPSILON);
+        assert!((layout.width + 2. * layout.margin - width).abs() < f32::EPSILON);
+    }
+}
+
 impl Layout {
-    pub fn new(viewport: f32, height: f32) -> Self {
+    pub fn new(viewport: f32, height: f32, cap: f32) -> Self {
         let narrow = viewport < 660.;
         let margin = if narrow { 16. } else { 32. };
-        Self { narrow, height, width: (viewport - margin * 2.).clamp(0., 896.), margin }
+        let width = (viewport - margin * 2.).clamp(0., cap);
+        Self { narrow, height, width, margin: (viewport - width) / 2. }
     }
+
     pub fn featured_height(self) -> f32 {
         if self.narrow { 372. } else { (self.width * 0.30).clamp(256., 364.) }
     }
@@ -124,12 +135,7 @@ pub(crate) fn note(line: impl Into<SharedString>, cx: &App) -> AnyElement {
     text(line).text_size(px(13.)).text_color(cx.theme().text.secondary).into_any_element()
 }
 
-pub(crate) fn identity(app: &Entry, large: bool, cx: &App) -> Div {
-    app_label(app, large, true, cx)
-}
-
-pub(crate) fn app_label(app: &Entry, large: bool, fallback_icon: bool, cx: &App) -> Div {
-    let side = if large { 72 } else { 44 };
+fn app_image(app: &Entry, side: u32, fallback_icon: bool) -> Option<AnyElement> {
     let art = match &app.icon {
         Some(Artwork::File(path)) => Some(icon_file(path, side)),
         Some(Artwork::Web(url)) => Some(ImageSource::url(url.clone())),
@@ -138,25 +144,36 @@ pub(crate) fn app_label(app: &Entry, large: bool, fallback_icon: bool, cx: &App)
         None => None,
     };
     let side = side as f32;
+    art.map(|source| image(source).still().contain().size(px(side)).flex_none().into_any_element())
+}
+
+pub(crate) fn artwork(app: &Entry, side: u32, cx: &App) -> AnyElement {
+    if let Some(art) = app_image(app, side, true) {
+        return art;
+    }
+    let side = side as f32;
     let fallback = match app.categories.first().map(String::as_str) {
         Some("Network") => Icon::Globe,
         Some("AudioVideo" | "Audio" | "Music") => Icon::from_name("music").unwrap_or(Icon::Image),
         Some("Graphics") => Icon::Image,
         _ => Icon::symbolic("package-x-generic-symbolic", Icon::Image),
     };
-    let art = match art {
-        Some(source) => Some(image(source).still().contain().size(px(side)).flex_none().into_any_element()),
-        None if !fallback_icon => None,
-        None => Some(
-            h_flex()
-                .size(px(side))
-                .flex_none()
-                .items_center()
-                .justify_center()
-                .child(icon(fallback, side * 0.8).text_color(cx.theme().accent))
-                .into_any_element(),
-        ),
-    };
+    h_flex()
+        .size(px(side))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .child(icon(fallback, side * 0.8).text_color(cx.theme().accent))
+        .into_any_element()
+}
+
+pub(crate) fn identity(app: &Entry, large: bool, cx: &App) -> Div {
+    app_label(app, large, true, cx)
+}
+
+pub(crate) fn app_label(app: &Entry, large: bool, fallback_icon: bool, cx: &App) -> Div {
+    let side = if large { 72 } else { 44 };
+    let art = if fallback_icon { Some(artwork(app, side, cx)) } else { app_image(app, side, false) };
     let title = text(app.name.clone()).font_weight(FontWeight::BOLD).text_size(px(if large { 26. } else { 15. }));
     let words = v_flex()
         .min_w_0()
