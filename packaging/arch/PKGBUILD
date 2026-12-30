@@ -10,14 +10,13 @@ license=(MIT)
 # libglvnd, vulkan-icd-loader and wayland are opened at run time.
 depends=(
     dbus fontconfig freetype2 gcc-libs glibc hicolor-icon-theme libglvnd libxcb libxkbcommon.so libxkbcommon-x11.so vulkan-driver
-    vulkan-icd-loader wayland
+    polkit vulkan-icd-loader wayland
 )
 makedepends=(clang git pkgconf rustup)
 optdepends=(
     'archlinux-appstream-data: names, pictures and descriptions of the apps of the repositories'
     'base-devel: build packages of the AUR'
     'flatpak: apps of Flathub and other remotes'
-    'polkit: install packages'
 )
 # Cargo leaves the function names in, without which a crash says nothing.
 options=(!strip !debug !lto)
