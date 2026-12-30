@@ -20,6 +20,7 @@ mod error;
 pub mod fake;
 pub mod helper;
 mod history;
+mod preferences;
 mod program;
 mod source;
 mod sources;
@@ -32,12 +33,11 @@ pub use app::{
     Screenshot, SourceId, SourceInfo,
 };
 pub use catalog::Catalog;
-/// What the user chose for the store: the section `store` of the settings.
-pub use dwerg_settings::{Store as Preferences, StoreEngine, StoreList};
 pub use engine::{Engine, EngineKind, Place, Removal, Scope, SpecEntry};
 pub use environment::{Environment, HELPER};
 pub use error::Error;
 pub use history::{Change, Record};
+pub use preferences::{Preferences, StoreEngine, StoreList};
 pub use source::{Inventory, Listing, OnMachine, Source};
 pub use store::{Store, Update, updates};
 pub use transaction::{

@@ -1,0 +1,175 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: &beside ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: *beside
+  workflow_dispatch:
+    inputs:
+      bless:
+        description: Take what the app draws as golden images and offer them as an artifact
+        type: boolean
+      package:
+        description: Only build the packages, without the tests and without a release
+        type: boolean
+      run:
+        description: Only this command at the root of the tree and nothing else, like `dev/box cargo clippy --locked -p dwerg-store`
+        type: string
+
+# A newer push makes the run of the one before it worthless, but on main it would have none ever get as far as its release.
+concurrency:
+  group: ci-${{ github.ref }}${{ inputs.run && '-some' || inputs.package && '-package' || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+permissions:
+  contents: read
+  packages: read
+
+env:
+  STORE_CACHE: /home/runner/store-cache
+  CARGO_INCREMENTAL: 0
+  # The target directory is in the cache already, and both do not fit into what a repository may keep.
+  RUSTC_WRAPPER: ""
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # First and once: two jobs that make the same image give it two contents, and the golden images are of one.
+  image:
+    name: image ${{ matrix.arch }}
+    # A typed command only runs on the branches dev/ci-run makes, never on one whose cache or image others take.
+    if: ${{ !inputs.run || startsWith(github.ref, 'refs/heads/ci-run/') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: &machines
+          - { arch: x86_64, runner: ubuntu-24.04 }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    # What builds and tests can not write into the registry, only this.
+    permissions:
+      contents: read
+      packages: write
+    env:
+      # A command someone typed publishes nothing.
+      STORE_PUBLISH: ${{ !inputs.run && '1' || '' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - &registry
+        name: Log in to the registry
+        run: echo "${{ github.token }}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin
+      - run: dev/box
+
+  ci:
+    name: ${{ matrix.part }} ${{ matrix.arch }}
+    needs: image
+    if: ${{ !inputs.package }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+        # What was typed is one part.
+        part: ${{ fromJSON(inputs.run && '["run"]' || inputs.bless && '["bless"]' || '["lint", "test"]') }}
+        include: *machines
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - *registry
+      - id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: &cached |
+            ~/store-cache
+            target
+          key: ${{ matrix.part }}-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'dev/Dockerfile') }}
+          restore-keys: |
+            ${{ matrix.part }}-${{ matrix.arch }}-
+            test-${{ matrix.arch }}-
+      - name: ${{ matrix.part }}
+        env:
+          PART: ${{ matrix.part }}
+          RUN: ${{ inputs.run }}
+        run: if [ "$PART" = run ]; then sh -c "$RUN"; else dev/box just "$PART"; fi
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && (failure() || inputs.bless || inputs.run) }}
+        with:
+          name: artifacts-${{ matrix.part }}-${{ matrix.arch }}
+          path: |
+            artifacts
+            tests/golden
+          if-no-files-found: ignore
+          retention-days: 7
+      # Only main writes it, since a pull request cannot read what another one wrote. The container's files are root's.
+      - &readable
+        name: Make the cache readable
+        if: github.ref == 'refs/heads/main' && !inputs.run && !cancelled() && steps.cache.outputs.cache-hit != 'true'
+        run: sudo chown -R "$USER" ~/store-cache target
+      - &save
+        uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main' && !inputs.run && !cancelled() && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: *cached
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # The Arch package. It is built beside the tests and released only when they passed.
+  package:
+    name: package ${{ matrix.arch }}
+    needs: image
+    if: ${{ inputs.package || github.event_name == 'push' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: *machines
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The number of commits is in the version.
+          fetch-depth: 0
+      - *registry
+      - id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: *cached
+          key: package-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'dev/Dockerfile') }}
+          restore-keys: package-${{ matrix.arch }}-
+      - run: packaging/arch/build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.arch }}
+          path: target/packages
+          compression-level: 0
+          retention-days: 7
+      - *readable
+      - *save
+
+  release:
+    needs: [ci, package]
+    if: ${{ !failure() && !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          merge-multiple: true
+      - name: Release the packages
+        run: |
+          for package in *.pkg.tar.zst; do sha256sum "$package" >"$package.sha256"; done
+          version=$(ls dwerg-store-*-1-x86_64.pkg.tar.zst | sed 's/^dwerg-store-//; s/-1-x86_64.*//')
+          gh release create "v$version" dwerg-store-* --prerelease --target "$GITHUB_SHA" --title "$version" \
+            --notes "The Store at $GITHUB_SHA. It is not finished."
+      - name: Keep the last ten
+        run: |
+          gh release list --limit 100 --json tagName,isPrerelease,createdAt \
+            --jq 'map(select(.isPrerelease)) | sort_by(.createdAt) | reverse | .[10:][].tagName' |
+            while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done

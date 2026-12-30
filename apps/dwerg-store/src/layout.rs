@@ -1,6 +1,8 @@
 use dwerg_store::{App as Entry, Block, Icon as Artwork, Screenshot};
 use nd::{native::Role, prelude::*};
 
+use crate::jpeg_xl;
+
 #[derive(Clone, Copy)]
 pub(crate) struct Layout {
     pub narrow: bool,
@@ -75,8 +77,7 @@ fn icon_file(path: &std::path::Path, side: u32) -> ImageSource {
     }
     let file = path.to_owned();
     ImageSource::drawn(format!("icon:{}:{side}", file.display()), (side, side), move |w, h| {
-        let input = std::fs::File::open(&file).map_err(|e| e.to_string())?;
-        let icon = dwerg_theme::wallpaper::decode(input, 16 << 20).map_err(|e| e.to_string())?;
+        let icon = jpeg_xl::decode(&file)?;
         Ok(icon.resize_exact(w, h, image::imageops::FilterType::Triangle).into_rgba8().into_raw())
     })
 }
@@ -84,7 +85,7 @@ fn icon_file(path: &std::path::Path, side: u32) -> ImageSource {
 #[test]
 #[allow(clippy::unwrap_used, clippy::panic, reason = "a missing fixture fails this test")]
 fn jpeg_xl_is_decoded_at_display_scale() {
-    let path = std::path::Path::new("../../crates/dwerg-theme/src/red-blue.jxl");
+    let path = std::path::Path::new("tests/pictures/red-blue.jxl");
     let ImageSource::Drawn(icon) = icon_file(path, 44) else { panic!("no JPEG XL decoder") };
     let rgba = (icon.draw)(88, 88).unwrap();
     assert_eq!(rgba.len(), 88 * 88 * 4);

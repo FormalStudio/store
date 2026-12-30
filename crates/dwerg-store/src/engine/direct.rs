@@ -62,6 +62,11 @@ impl Direct {
         things: &[&str],
         mut told: Option<String>,
     ) -> Result<(), Error> {
+        // The backend is in other programs too, which can be on a machine without the package that has the helper. pkexec would
+        // say of that what it says of a no.
+        if !self.environment.helper.is_file() {
+            return Err(Error::Missing("dwerg-store".into()));
+        }
         let has_files = told.is_some();
         let mut refused = None;
         let mut command = match &self.environment.elevate {

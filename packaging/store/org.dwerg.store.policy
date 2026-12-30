@@ -11,7 +11,7 @@
          remove                also take-back, which removes less: exactly the packages that are named.
          take-back, install-needed, upgrade   nothing else. -->
   <vendor>Dwerg</vendor>
-  <vendor_url>https://github.com/FormalStudio/dwerg</vendor_url>
+  <vendor_url>https://github.com/FormalStudio/store</vendor_url>
   <icon_name>org.dwerg.Store</icon_name>
 
   <action id="org.dwerg.store.install">

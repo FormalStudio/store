@@ -1,7 +1,7 @@
 # Store
 
 Find something to install on this computer. Every app, picture and category comes from a source the
-machine already has. There is no Dwerg catalogue to download. See [the decisions](../../DISTRO.md#the-app-store).
+machine already has. There is no Dwerg catalogue to download. See [the decisions](../../DECISIONS.md).
 
 ## Window
 
@@ -153,7 +153,7 @@ Show the resolved list next to Install. The file must end in `.star` and be rela
 `apps.star` as the default. For a missing file offer Create file before saving. It runs
 `fspec app init --file <path>` only on request. After creation, remind the user to commit both files and load the module.
 While off, hide those fields. Save settings writes the changes
-through the store to Dwerg's settings. Back discards the draft. Let the user leave during
+through the store to its settings file. Back discards the draft. Let the user leave during
 file checks, creation and saving. Only the current request can change the page or show an
 error. Explain an unusable spec both here and next to the disabled Install button.
 

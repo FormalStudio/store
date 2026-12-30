@@ -1,0 +1,41 @@
+# Builds the checkout that it is in: `makepkg` here, or `packaging/arch/build` in a container without installing anything.
+pkgname=dwerg-store
+pkgver=0.1.0
+_version=$pkgver
+pkgrel=1
+pkgdesc='An app store over the sources that the machine already has'
+arch=(x86_64 aarch64)
+url='https://github.com/FormalStudio/store'
+license=(MIT)
+# libglvnd, vulkan-icd-loader and wayland are opened at run time.
+depends=(
+    dbus fontconfig freetype2 gcc-libs glibc hicolor-icon-theme libglvnd libxcb libxkbcommon.so libxkbcommon-x11.so vulkan-driver
+    vulkan-icd-loader wayland
+)
+makedepends=(clang git pkgconf rustup)
+optdepends=(
+    'archlinux-appstream-data: names, pictures and descriptions of the apps of the repositories'
+    'base-devel: build packages of the AUR'
+    'flatpak: apps of Flathub and other remotes'
+    'polkit: install packages'
+)
+# Cargo leaves the function names in, without which a crash says nothing.
+options=(!strip !debug !lto)
+
+_root=${STORE_ROOT:-$startdir/../..}
+
+pkgver() {
+    echo "${STORE_VERSION:-$_version.r$(git -C "$_root" rev-list --count HEAD).g$(git -C "$_root" rev-parse --short=8 HEAD)}"
+}
+
+build() {
+    [ -z "${STORE_PROGRAMS-}" ] || return 0
+    cd "$_root"
+    CARGO_PROFILE_RELEASE_STRIP=debuginfo CARGO_TARGET_DIR=$srcdir/target \
+        cargo build --release --locked --package dwerg-store --package dwerg-store-app
+}
+
+package() {
+    "$_root/packaging/install" "${STORE_PROGRAMS:-$srcdir/target/release}" "$pkgdir"
+    install -Dm644 "$_root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
