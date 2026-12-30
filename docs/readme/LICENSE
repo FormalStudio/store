@@ -1,0 +1,69 @@
+Artwork in the Store screenshots
+
+The light and dark pictures show the same apps. Store displays the icons and
+screenshots from their Flathub AppStream listings. The images are scaled to
+fit the window. The carousel shows parts of the neighbouring screenshots.
+The WebP files preserve the original artwork's terms.
+
+0 A.D. (Explore and app page)
+
+Wildfire Games made the logo and the screenshots of the Maurya village,
+Carthaginian biremes and Roman village. They are licensed under Creative
+Commons Attribution-ShareAlike 3.0 Unported.
+https://play0ad.com/press/
+https://creativecommons.org/licenses/by-sa/3.0/
+
+Blender (Explore and source menu)
+
+The Blender Foundation publishes the screenshots “Sculpt” and “Model” as
+Open Content. Blender's interface and its icons are under the GNU GPL.
+The Blender logo is a trademark of the Blender Foundation.
+https://download.blender.org/demo/screenshots/
+https://archive.blender.org/www/blenderorg/blender-foundation/press/index.html
+https://archive.blender.org/www/education-help/faq/gpl-for-artists/index.html
+https://archive.blender.org/www/blenderorg/blender-foundation/logo/index.html
+
+SuperTuxKart (ARM app page)
+
+The SuperTuxKart Team publishes “Normal Race” and “Battle” in its gallery
+as STK1.3_1.jpg and STK1.3_5.jpg. The website repository uses the MIT
+licence (copyright 2017 Drassil.org and 2021 SuperTuxKart Team).
+The game uses GPL-3.0-or-later. The icon and game assets retain the terms
+listed in the project's data files.
+https://supertuxkart.net/Gallery
+https://github.com/supertuxkart/stk-website/blob/master/LICENSE
+https://github.com/supertuxkart/stk-code/blob/master/COPYING
+
+Other app icons
+
+Krita. The Krita Foundation permits use of its mark to identify Krita.
+https://krita.org/en/posts/2013/krita-trademark-policy/
+
+VLC. Copyright (c) 1996-2010 VideoLAN. The cone may be used or modified
+to refer to VideoLAN and its products. Its use implies no endorsement.
+https://www.videolan.org/goodies.html
+
+Music. The GNOME Project lists GPL-2.0-or-later, LGPL-2.0-or-later and
+CC BY-SA 4.0 for GNOME Music.
+https://gitlab.gnome.org/GNOME/gnome-music/-/blob/main/data/org.gnome.Music.metainfo.xml.in.in
+https://creativecommons.org/licenses/by-sa/4.0/
+
+MusicBrainz Picard. The MetaBrainz Foundation and Picard contributors
+publish Picard under GPL-2.0-or-later.
+https://picard.musicbrainz.org/docs/development/
+
+Amberol. The Amberol project credits the designer of the 2022 app icon
+in its artwork register. The icon is licensed under CC BY-SA 3.0.
+https://gitlab.gnome.org/World/amberol/-/blob/main/REUSE.toml#L79-82
+https://creativecommons.org/licenses/by-sa/3.0/
+
+Lollypop. The Lollypop project publishes the player and its icon under
+GPL-3.0-or-later.
+https://gitlab.gnome.org/World/lollypop/-/blob/master/LICENSE
+
+Inkscape. The Inkscape Project credits the original designer of the
+Mountain Graphic Logo on its branding page. The logo is licensed under
+CC BY-SA 3.0 United States.
+https://inkscape.org/about/branding/
+https://inkscape.org/about/trademark-policy/
+https://creativecommons.org/licenses/by-sa/3.0/us/
