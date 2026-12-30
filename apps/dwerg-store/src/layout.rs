@@ -193,8 +193,15 @@ pub(crate) fn picture_size(source: &dwerg_store::Image, width: f32, height: f32)
     }
 }
 
-pub(crate) fn picture(shot: &Screenshot, name: &str, width: f32, height: f32) -> Option<nd::components::Image> {
-    let source = shot.at_least((width * 2.) as u32)?;
+pub(crate) fn picture_at(
+    shot: &Screenshot,
+    name: &str,
+    width: f32,
+    height: f32,
+    scale: f32,
+) -> Option<nd::components::Image> {
+    let (display_width, _) = picture_size(shot.images.first()?, width, height);
+    let source = shot.at_least((display_width * scale).ceil() as u32)?;
     let alt = shot.caption.clone().unwrap_or_else(|| format!("{name} screenshot"));
     // Both sides must be definite or GPUI uses the picture's natural aspect for the placeholder.
     let (w, h) = picture_size(source, width, height);

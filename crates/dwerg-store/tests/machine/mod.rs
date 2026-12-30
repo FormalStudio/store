@@ -50,6 +50,7 @@ pub const FLATHUB: &str = r#"<?xml version="1.0"?>
 
 const PACMAN_CONF: &str = r#"case "$1" in
 --repo-list) printf 'core\nextra\n' ;;
+Architecture) test ! -f "$M/no-architecture" && printf 'x86_64\nx86_64_v2\nx86_64_v3\n' ;;
 IgnorePkg) cat "$M/held" ;;
 --repo) cat "$M/servers" 2>/dev/null || echo "file://$M/mirror" ;;
 esac"#;
@@ -69,13 +70,14 @@ for word; do
 done
 for last; do :; done
 case $verb in
---gl-drivers) echo aurora ;;
+--gl-drivers) printf 'aurora\ndefault\nhost\n' ;;
 --supported-arches) cat "$M/arches" ;;
 remotes) cat "$M/flatpak-remotes" ;;
 remote-add) printf '%s\tFlathub\t%s\tuser\n' "$3" "${4%flathub.flatpakrepo}" >> "$M/flatpak-remotes" ;;
 remote-ls)
   if [ -e "$M/no-summary-$last" ] && [ ! -e "$M/fetched-$last" ]; then echo 'error: No summary cached' >&2; exit 1; fi
   case "$*" in
+  *--runtime*--updates*) if [ -f "$M/platform-updates" ]; then cat "$M/platform-updates"; fi ;;
   *--runtime*) cat "$M/platforms" ;;
   *--updates*)
     while IFS=$tab read -r ref version commit; do
@@ -87,19 +89,22 @@ remote-ls)
 info)
   [ "$*" = "--system --show-permissions app/org.example.Paint/x86_64/stable" ] && cat "$M/paint-installed" ;;
 remote-info)
+  if [ "$reach" = system ] && [ -f "$M/user-only" ]; then exit 1; fi
   if [ "$*" = "--system --cached --show-metadata flathub app/org.example.Paint/x86_64/stable" ]; then
     cat "$M/paint-remote"
     exit
   fi
   case "$*" in
   *--show-runtime*) cat "$M/runtime" ; exit ;;
+  *--show-metadata*app/*) exit 0 ;;
   *--show-metadata*) cat "$M/extensions" ; exit ;;
   esac
   awk -F '\t' -v ref="$last" '$1 == ref { print $3 "0123456789" }' "$M/remote-$3" ;;
 list)
   if [ -e "$M/stalls" ]; then sleep 60; fi
   case "$*" in
-  *--arch=x86_64*) cat "$M/installed-platforms"; exit ;;
+  *--all*--arch=x86_64* | *--arch=x86_64*--all*) cat "$M/installed-platforms"; exit ;;
+  *--arch=x86_64*) awk -F '\t' '$1 !~ /[.](Locale|Debug|Sources)[/]/' "$M/installed-platforms"; exit ;;
   *--runtime*)
     if [ -e "$M/no-runtimes" ]; then echo 'error: no runtimes' >&2; exit 1; fi
     if [ -e "$M/hold" ]; then
@@ -157,6 +162,7 @@ update)
 esac"#;
 
 const PKEXEC: &str = r#"if [ -e "$M/meanwhile" ]; then . "$M/meanwhile"; fi
+if [ -e "$M/no-agent" ]; then exit 127; fi
 if [ -e "$M/deny" ]; then exit 126; fi
 shift
 exec "$@""#;
@@ -334,6 +340,8 @@ impl Machine {
         let programs = [
             ("pacman-conf", PACMAN_CONF),
             ("flatpak", FLATPAK),
+            ("gsettings", "cat \"$M/theme\""),
+            ("printenv", "cat \"$M/desktop\""),
             ("getconf", "cat \"$M/pages\""),
             ("FEXGetConfig", "test \"$1\" = --current-rootfs && cat \"$M/rootfs\""),
             ("pkexec", PKEXEC),
@@ -396,6 +404,8 @@ impl Machine {
         let log = fs::read_to_string(self.path("log")).unwrap().replace(&self.dir.path().display().to_string(), "M");
         fs::write(self.path("log"), "").unwrap();
         let reads = [
+            "gsettings",
+            "printenv",
             "getconf",
             "FEXGetConfig",
             "pacman-conf",

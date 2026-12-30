@@ -40,7 +40,7 @@ fn source(app: &Entry, offer: &Offer) -> String {
 
 pub(crate) fn processor_text(support: &Support, source: &SourceId) -> Option<&'static str> {
     Some(match support {
-        Support::Native => return None,
+        Support::Native | Support::Unspecified => return None,
         Support::Arm => "Runs natively on ARM.",
         Support::AppleSilicon => "Runs natively on Apple silicon.",
         Support::Fex(_) => "x86 only. Runs through FEX.",
@@ -52,6 +52,7 @@ pub(crate) fn processor_text(support: &Support, source: &SourceId) -> Option<&'s
         Support::X86Only if *source == SourceId::Aur => "x86 only. Can’t build on this computer.",
         Support::X86Only => "x86 only. Can’t run on this computer.",
         Support::ArmOnly => "ARM only. Can’t run on this computer.",
+        Support::Unsupported if *source == SourceId::Aur => "Can’t build on this computer.",
         Support::Unsupported => "Can’t run on this computer.",
         Support::Unknown => "Processor support unknown.",
     })
@@ -59,9 +60,10 @@ pub(crate) fn processor_text(support: &Support, source: &SourceId) -> Option<&'s
 
 #[derive(Default)]
 pub(crate) struct Details {
-    pub(crate) access: HashMap<OfferId, Vec<Permission>>,
+    pub(crate) access: HashMap<OfferId, Option<Vec<Permission>>>,
     pub(crate) enlarged: bool,
-    pictures: ShelfHandle,
+    pub(crate) pictures: ShelfHandle,
+    failed_pictures: Vec<usize>,
     developer: ShelfHandle,
     similar: ShelfHandle,
     expanded: bool,
@@ -128,14 +130,14 @@ fn facts(app: &Entry, offer: &Offer, processor: Option<&'static str>, width: f32
     let columns = ((width + 12.) / 165.).floor().max(1.) as usize;
     let columns = columns.min(tiles.len());
     let tile = (width - 12. * (columns - 1) as f32) / columns as f32;
+    let last = tiles.len() - 1;
     Some(
-        div()
-            .flex()
-            .flex_row()
-            .w_full()
-            .flex_wrap()
-            .gap(px(12.))
-            .children(tiles.into_iter().map(|t| t.w(px(tile.floor())))),
+        div().flex().flex_row().w_full().flex_wrap().gap(px(12.)).children(
+            tiles
+                .into_iter()
+                .enumerate()
+                .map(|(i, t)| t.w(px(if i == last && i % columns == 0 { width } else { tile.floor() }))),
+        ),
     )
 }
 
@@ -149,10 +151,23 @@ fn permission(item: &Permission) -> (Icon, String) {
         Devices => (Icon::Settings, "Use all devices connected to this computer"),
         Input => (Icon::Hand, "Read input from devices such as your keyboard"),
         Printing => (Icon::FileText, "Send documents to printers"),
-        SessionBus => (Icon::Share, "Talk directly to services in your session"),
+        Ssh => (Icon::Share, "Use your SSH keys to sign in to other computers"),
+        Gpg => (Icon::FileText, "Ask GnuPG to sign or decrypt data"),
+        SmartCards => (Icon::Settings, "Use smart card readers"),
+        Kvm => (Icon::Settings, "Run virtual machines"),
+        Usb => (Icon::Settings, "Connect directly to USB devices"),
+        Bluetooth => (Icon::Share, "Connect to Bluetooth devices"),
+        HostCommands => (Icon::Settings, "Run commands outside the sandbox"),
+        Service { system, name, own } => {
+            let service = if *system { "system service" } else { "session service" };
+            let verb = if *own { "Register as" } else { "Talk to" };
+            return (Icon::Share, format!("{verb} the {service} {name}"));
+        }
+        SessionBus => (Icon::Share, "Talk to all services in your session and run commands outside the sandbox"),
         SystemBus => (Icon::Settings, "Talk directly to system services"),
         Files { location, read_only } => {
-            let place = match location.as_str() {
+            let (folder, child) = location.split_once('/').unwrap_or((location, ""));
+            let place = match folder {
                 "host" => "files across this computer",
                 "home" => "files in your home folder",
                 "host-os" => "operating system files",
@@ -163,16 +178,30 @@ fn permission(item: &Permission) -> (Icon, String) {
                 "xdg-videos" => "your Videos folder",
                 "xdg-music" => "your Music folder",
                 "xdg-desktop" => "your Desktop folder",
+                "xdg-run" if child == "pipewire-0" => "the PipeWire media connection",
+                "xdg-run" => "your session files",
+                "xdg-state" => "your saved app state",
+                "~" => "your home folder",
+                "xdg-public-share" => "your Public folder",
+                "xdg-templates" => "your Templates folder",
+                "xdg-config" => "your app settings",
+                "xdg-cache" => "your app caches",
+                "xdg-data" => "your app data",
                 _ => location.as_str(),
             };
             let verb = if *read_only { "Read" } else { "Read and change" };
-            return (Icon::Folder, format!("{verb} {place}"));
+            let detail = if child.is_empty() || place == location || location == "xdg-run/pipewire-0" {
+                format!("{verb} {place}")
+            } else {
+                format!("{verb} {child} in {place}")
+            };
+            return (Icon::Folder, detail);
         }
     };
     (symbol, line.to_owned())
 }
 
-fn links(app: &Entry) -> Option<Div> {
+fn links(app: &Entry, scale: f32) -> Option<Div> {
     let destinations = app
         .links
         .iter()
@@ -189,7 +218,8 @@ fn links(app: &Entry) -> Option<Div> {
             Some(link(format!("link-{i}"), title).url(item.url.clone()).focusable())
         })
         .collect::<Vec<_>>();
-    (!destinations.is_empty()).then(|| h_flex().w_full().flex_wrap().gap(px(16.)).children(destinations))
+    let room = nd_adwaita::ring::focus_room(nd_adwaita::Grid::new(scale));
+    (!destinations.is_empty()).then(|| h_flex().ml(-room).w_full().flex_wrap().gap(px(16.)).children(destinations))
 }
 
 fn release(info: &Release, cx: &App) -> Div {
@@ -200,6 +230,23 @@ fn release(info: &Release, cx: &App) -> Div {
         .child(text(info.version.clone()).font_weight(FontWeight::SEMIBOLD))
         .children(info.date.and_then(date).map(|day| note(day, cx)));
     v_flex().w_full().gap(px(8.)).child(title).child(paragraphs(&info.notes))
+}
+
+pub(crate) fn slide_width(width: f32, count: usize, enlarged: bool) -> (f32, f32, f32) {
+    let peek = if enlarged || count <= 1 {
+        0.
+    } else if width < 600. {
+        0.12
+    } else if width < 1100. {
+        0.34
+    } else {
+        0.24
+    };
+    // Divide the gaps across equal slots without leaving a gap after the final picture.
+    let step = if peek == 0. { 0. } else { 14. / count as f32 };
+    let gap = step * (count.saturating_sub(1)) as f32;
+    let side = width * (1. - peek) - gap;
+    (peek, step, side)
 }
 
 impl View {
@@ -241,9 +288,6 @@ impl View {
         if self.recorded.contains(&offer.id) {
             return "Saved in the spec. Waiting for installation.".into();
         }
-        if self.checking {
-            return "Checking availability…".into();
-        }
         if let Some(error) = self.refused.get(&offer.id) {
             return self.refusal_reason(error);
         }
@@ -279,7 +323,7 @@ impl View {
             );
         }
         if app.offers.len() == 1 {
-            line = line.child(text(source(app, offer)));
+            line = line.child(label(source(app, offer)).lines(2).min_w_0().max_w_full());
         } else {
             let choices = select("source", app.offers.iter().map(|offer| source(app, offer)))
                 .tab_stop(!self.checking_removal)
@@ -290,7 +334,7 @@ impl View {
                     this.source = this.current().and_then(|app| app.offers.get(event.index)).map(|o| o.id.clone());
                     cx.notify();
                 }));
-            line = line.child(choices);
+            line = line.child(choices.min_w_0().max_w_full());
         }
         let busy = self.running.is_some() || self.loading || self.checking_removal || self.settings.saving;
         let name = app.name.clone();
@@ -300,7 +344,7 @@ impl View {
         if offer.installed.is_none() && self.recorded.contains(&offer.id) {
             line = line.child(self.refresh_button(cx));
         } else if offer.installed.is_none() {
-            let busy = busy || self.checking || support.incompatible() || !self.scopes.contains_key(&offer.id);
+            let busy = busy || support.incompatible() || !self.scopes.contains_key(&offer.id);
             let caption = if offer.id.source == SourceId::Aur { "Review PKGBUILD" } else { "Install" };
             line = line.child(button("install", caption).accent().tab_stop(!busy).disabled(busy).on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -477,7 +521,8 @@ impl View {
         offers: Vec<OfferId>,
         cx: &Context<Self>,
     ) -> Button {
-        let busy = self.running.is_some() || self.checking || self.loading || self.settings.saving;
+        let pending = self.checking && offers.iter().any(|id| !self.support.contains_key(id));
+        let busy = self.running.is_some() || pending || self.loading || self.settings.saving;
         button(id, caption).tab_stop(!busy).disabled(busy).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             if !busy {
                 this.begin(Change::Update(offers.clone()), cx);
@@ -530,49 +575,92 @@ impl View {
 }
 
 impl View {
-    fn gallery(&self, app: &Entry, width: f32, height: f32, cx: &Context<Self>) -> AnyElement {
-        let shots = &app.screenshots;
+    fn screenshots<'a>(&self, app: &'a Entry) -> Vec<(usize, &'a dwerg_store::Screenshot)> {
+        app.screenshots
+            .iter()
+            .enumerate()
+            .filter(|(index, shot)| !shot.images.is_empty() && !self.details.failed_pictures.contains(index))
+            .collect()
+    }
+
+    fn gallery(
+        &self,
+        app: &Entry,
+        width: f32,
+        height: f32,
+        margin: f32,
+        scale: f32,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
+        let shots = self.screenshots(app);
+        let count = shots.len();
+        let current = self.details.pictures.current_page().min(count.checked_sub(1)?);
         let enlarged = self.details.enlarged;
-        let peek = if enlarged || shots.len() == 1 {
-            0.
-        } else if width < 600. {
-            0.12
-        } else if width < 1100. {
-            0.34
-        } else {
-            0.24
-        };
-        let gap = if peek == 0. { 0. } else { 14. };
-        let side = width * (1. - peek) - gap;
-        let captions = shots.iter().any(|shot| shot.caption.is_some());
+        let (peek, step, side) = slide_width(width, count, enlarged);
+        let gap = step * (count - 1) as f32;
+        let caption = shots[current].1.caption.clone();
         let aspect = shots
-            .first()
-            .and_then(|s| s.images.first())
+            .iter()
+            .filter_map(|(_, s)| s.images.first())
             .filter(|img| img.width != 0 && img.height != 0)
-            .map_or(16. / 9., |img| img.width as f32 / img.height as f32);
-        let h = if enlarged { height } else { (side / aspect).min(height) };
-        let slides = shots.iter().enumerate().map(|(i, shot)| {
+            .map(|img| img.width as f32 / img.height as f32)
+            .reduce(f32::max)
+            .unwrap_or(16. / 9.);
+        let h = if enlarged {
+            height
+        } else if aspect < 1. {
+            (side / aspect).min(height).min(360.)
+        } else {
+            (side / aspect).min(height)
+        };
+        let single_portrait = !enlarged && count == 1 && aspect < 1.;
+        let slides = shots.into_iter().enumerate().map(|(i, (index, shot))| {
+            let image = if i.abs_diff(current) <= 1 {
+                picture_at(shot, &app.name, side, h, scale).map(|image| {
+                    let app_id = app.id.clone();
+                    image.id(format!("shot-{index}")).on_error(cx.listener(
+                        move |this, _: &nd::components::ImageFailed, _, cx| {
+                            if this.current().is_none_or(|app| app.id != app_id)
+                                || this.details.failed_pictures.contains(&index)
+                            {
+                                return;
+                            }
+                            this.details.failed_pictures.push(index);
+                            let left = this.current().map_or(0, |app| this.screenshots(app).len());
+                            if left == 0 {
+                                this.details.enlarged = false;
+                                this.focus = None;
+                            } else {
+                                let page = this.details.pictures.current_page();
+                                this.details
+                                    .pictures
+                                    .scroll_to_item(page.saturating_sub(usize::from(i < page)).min(left - 1));
+                            }
+                            cx.notify();
+                        },
+                    ))
+                })
+            } else {
+                None
+            };
             let frame = h_flex()
                 .relative()
                 .w_full()
+                .when(single_portrait, |f| f.w(px(h * aspect)))
                 .h(px(h))
                 .items_center()
                 .justify_center()
-                .children(picture(shot, &app.name, side, h));
+                .children(image);
             let frame = if enlarged {
                 frame
             } else {
                 let open = move |this: &mut Self, cx: &mut Context<Self>| {
                     this.details.enlarged = true;
                     this.details.pictures.scroll_to_item(i);
-                    this.focus = Some(if this.current().is_some_and(|app| app.screenshots.len() > 1) {
-                        "viewer"
-                    } else {
-                        "close-picture"
-                    });
+                    this.focus = Some(if count > 1 { "viewer" } else { "close-picture" });
                     cx.notify();
                 };
-                if i == self.details.pictures.current_page() {
+                if i == current {
                     frame.child(
                         button(format!("picture-{i}"), "")
                             .borderless()
@@ -587,22 +675,26 @@ impl View {
                     frame.on_tap(cx.listener(move |this, _: &TapEvent, _, cx| open(this, cx)))
                 }
             };
-            v_flex().size_full().pr(px(gap)).items_center().gap(px(8.)).child(frame).children(
-                shot.caption
-                    .as_ref()
-                    .filter(|_| i == self.details.pictures.current_page())
-                    .map(|caption| label(caption.clone()).secondary().lines(1)),
-            )
+            let left = step * i as f32;
+            v_flex().size_full().pl(px(left)).pr(px(gap - left)).child(frame)
         });
-        carousel(if enlarged { "viewer" } else { "screenshots" }, &self.details.pictures)
+        let track = carousel(if enlarged { "viewer" } else { "screenshots" }, &self.details.pictures)
             .label(format!("{} screenshots", app.name))
+            .bleed(margin)
             .peek(peek)
-            .height(h + if captions { 30. } else { 0. })
-            .children(slides)
-            .into_any_element()
+            .height(h)
+            .children(slides);
+        Some(
+            v_flex()
+                .w_full()
+                .flex_none()
+                .items_center()
+                .child(track)
+                .children(caption.map(|line| label(line).secondary().lines(1))),
+        )
     }
 
-    pub(crate) fn viewer(&self, app: &Entry, width: f32, height: f32, cx: &Context<Self>) -> Div {
+    pub(crate) fn viewer(&self, app: &Entry, width: f32, height: f32, scale: f32, cx: &Context<Self>) -> Div {
         v_flex()
             .size_full()
             .p(px(16.))
@@ -611,7 +703,7 @@ impl View {
             .justify_center()
             .role(nd::native::Role::Dialog, format!("{} screenshots", app.name))
             .focus_scope(nd::dispatch::FocusScope { trap: true, dismiss_on_escape: false })
-            .child(self.gallery(app, width - 32., (height - 210.).max(100.), cx))
+            .children(self.gallery(app, width - 32., (height - 210.).max(100.), 16., scale, cx))
             .child(
                 button("close-picture", "Close")
                     .focusable()
@@ -621,7 +713,7 @@ impl View {
 
     pub(crate) fn close_picture(&mut self, cx: &mut Context<Self>) {
         self.details.enlarged = false;
-        self.focus = Some(if self.current().is_some_and(|app| app.screenshots.len() == 1) {
+        self.focus = Some(if self.current().is_some_and(|app| self.screenshots(app).len() == 1) {
             "picture-0"
         } else {
             "screenshots"
@@ -671,17 +763,53 @@ impl View {
         if let Support::Fex(plan) = support
             && self.scopes.contains_key(&offer.id)
         {
-            let packages = plan.graphics.iter().chain(&plan.dependencies).map(|item| ("Graphics for everyone", item));
-            let runtimes = plan.runtime.iter().map(|item| ("Flatpak runtime", item));
-            for (kind, item) in packages.chain(runtimes) {
+            let mut extras = plan
+                .graphics
+                .iter()
+                .chain(&plan.dependencies)
+                .chain(&plan.runtime)
+                .chain(&plan.extensions)
+                .chain(&plan.locales);
+            if let Some(bytes) =
+                offer.download_size.and_then(|app| extras.try_fold(app, |sum, item| sum.checked_add(item.size?)))
+            {
+                let total = bytes.div_ceil(1_000_000);
+                actions = actions.child(note(format!("Total download · up to {total} MB"), cx));
+            }
+            for item in plan.graphics.iter().chain(&plan.dependencies) {
                 let size = item.size.map_or_else(String::new, |bytes| format!(" ({})", size_of(bytes)));
-                actions = actions.child(label(format!("{kind} · {}{size}", item.name)).wraps().secondary());
+                actions = actions.child(note(format!("Graphics for everyone · {}{size}", item.name), cx));
+            }
+            if let Some(item) = &plan.runtime {
+                let size = item.size.map_or_else(String::new, |bytes| format!(" (up to {})", size_of(bytes)));
+                actions = actions.child(note(format!("Flatpak runtime · {}{size}", item.name), cx));
+            }
+            for item in plan.extensions.iter().chain(&plan.locales) {
+                let (id, branch) = item.name.split_once("/x86_64/").unwrap_or((&item.name, ""));
+                let label = match id {
+                    "org.freedesktop.Platform.GL.default" => "Default graphics",
+                    "org.freedesktop.Platform.codecs-extra" => "Extra codecs",
+                    "org.freedesktop.Platform.Locale" | "org.gnome.Platform.Locale" | "org.kde.Platform.Locale" => {
+                        "Languages"
+                    }
+                    _ => id,
+                };
+                let limit = if plan.locales.contains(item) { "up to " } else { "" };
+                let size = item.size.map_or_else(String::new, |bytes| format!(" ({limit}{})", size_of(bytes)));
+                actions = actions.child(note(format!("{label} {branch}{size}"), cx));
             }
         }
         actions
     }
 
-    fn information(&self, app: &Entry, offer: Option<&Offer>, layout: Layout, cx: &Context<Self>) -> Option<Div> {
+    fn information(
+        &self,
+        app: &Entry,
+        offer: Option<&Offer>,
+        layout: Layout,
+        scale: f32,
+        cx: &Context<Self>,
+    ) -> Option<Div> {
         let mut main = v_flex().gap(px(24.)).min_w_0();
         let mut aside = v_flex().gap(px(24.)).min_w_0();
         let mut has_aside = false;
@@ -741,26 +869,12 @@ impl View {
             aside = aside.child(releases);
             has_aside = true;
         }
-        let links = links(app);
+        let links = links(app, scale);
         let has_main = !app.description.is_empty() || links.is_some();
         if let Some(links) = links {
             main = main.child(links);
         }
-        if let Some(items) = offer.and_then(|o| self.details.access.get(&o.id)).filter(|items| !items.is_empty()) {
-            let rows = items.iter().map(permission).map(|(symbol, line)| {
-                h_flex()
-                    .w_full()
-                    .gap(px(12.))
-                    .items_center()
-                    .child(icon(symbol, 18.))
-                    .child(label(line).wraps().flex_1().min_w_0())
-            });
-            aside = aside
-                .child(section("Flatpak permissions").child(surface_box(cx).p(px(18.)).gap(px(14.)).children(rows)));
-            has_aside = true;
-        }
-
-        match (has_main, has_aside) {
+        let copy = match (has_main, has_aside) {
             (false, false) => None,
             (true, false) => Some(main.w_full()),
             (false, true) => Some(aside.w_full()),
@@ -768,10 +882,36 @@ impl View {
                 Some(h_flex().items_start().gap(px(40.)).w_full().child(main.flex_1()).child(aside.flex_1()))
             }
             _ => Some(main.w_full().child(aside.w_full())),
-        }
+        };
+        let Some(access) = offer.and_then(|o| self.details.access.get(&o.id)) else { return copy };
+        let message = match access {
+            None => Some("Couldn’t read this Flatpak’s permissions."),
+            Some(items) if items.is_empty() => Some("No extra permissions listed."),
+            _ => None,
+        };
+        let columns = layout.width >= 880. && access.as_ref().is_some_and(|items| items.len() > 1);
+        let rows = access.iter().flatten().map(permission).map(|(symbol, line)| {
+            h_flex()
+                .w_full()
+                .when(columns, |row| row.w(px(((layout.width - 36. - 16.) / 2.).floor())))
+                .gap(px(12.))
+                .items_center()
+                .child(icon(symbol, 18.))
+                .child(label(line).wraps().flex_1().min_w_0())
+        });
+        let permissions = section("Flatpak permissions").child(
+            surface_box(cx)
+                .p(px(18.))
+                .flex_row()
+                .flex_wrap()
+                .gap(px(16.))
+                .children(message.map(|line| label(line).wraps()))
+                .children(rows),
+        );
+        Some(v_flex().w_full().gap(px(24.)).children(copy).child(permissions))
     }
 
-    fn related(&self, app: &Entry, developer: bool, cx: &Context<Self>) -> Option<Div> {
+    fn related(&self, app: &Entry, developer: bool, margin: f32, cx: &Context<Self>) -> Option<Div> {
         let (heading, handle, key) = if developer {
             (format!("More from {}", app.developer.as_ref()?), &self.details.developer, "developer")
         } else {
@@ -781,25 +921,33 @@ impl View {
             .catalog
             .apps()
             .iter()
-            .filter(|other| {
-                if other.id == app.id || other.kind != Kind::Desktop {
-                    return false;
+            .filter_map(|other| {
+                if other.id == app.id
+                    || other.kind != Kind::Desktop
+                    || !other.offers.iter().any(|o| !o.support.incompatible())
+                {
+                    return None;
                 }
                 let same = app.developer.is_some() && app.developer == other.developer;
-                if developer {
-                    same
-                } else {
-                    !same
-                        && app.categories.iter().any(|category| {
-                            !matches!(category.as_str(), "GTK" | "Qt" | "GNOME" | "KDE")
-                                && other.categories.contains(category)
-                        })
+                if same != developer {
+                    return None;
                 }
+                let shared = app
+                    .categories
+                    .iter()
+                    .filter(|category| {
+                        !matches!(category.as_str(), "GTK" | "Qt" | "GNOME" | "KDE")
+                            && other.categories.contains(category)
+                    })
+                    .count();
+                (developer || shared > 0).then_some((shared, other))
             })
-            .take(10)
-            .peekable();
-        apps.peek()?;
-        let cards = apps.map(|other| {
+            .collect::<Vec<_>>();
+        if apps.is_empty() {
+            return None;
+        }
+        apps.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        let cards = apps.into_iter().take(10).map(|(_, other)| {
             let id = other.id.clone();
             surface_box(cx)
                 .relative()
@@ -828,7 +976,11 @@ impl View {
                         ),
                 )
         });
-        Some(section(heading.clone()).child(shelf(key, handle).label(heading).gap(px(12.)).h(px(132.)).children(cards)))
+        Some(
+            section(heading.clone()).child(
+                shelf(key, handle).bleed(margin).label(heading).gap(px(12.)).h(px(132.)).py(px(4.)).children(cards),
+            ),
+        )
     }
 
     pub(crate) fn selected_offer<'a>(&self, app: &'a Entry) -> Option<&'a Offer> {
@@ -839,16 +991,17 @@ impl View {
             .or_else(|| app.offers.first())
     }
 
-    pub(crate) fn details(&self, app: &Entry, layout: Layout, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn details(&self, app: &Entry, layout: Layout, scale: f32, cx: &Context<Self>) -> AnyElement {
         let chosen = self.selected_offer(app);
         v_flex()
             .gap(px(20.))
             .w_full()
             .child(self.header_for_app(app, chosen, layout, cx))
-            .when(!app.screenshots.is_empty(), |page| page.child(self.gallery(app, layout.width, 560., cx)))
+            .children(self.gallery(app, layout.width, 560., layout.margin, scale, cx))
             .children(chosen.and_then(|offer| {
                 let support = self.support.get(&offer.id).unwrap_or(&offer.support);
-                let processor = if self.checking && matches!(support, Support::Unknown | Support::Fex(_)) {
+                let pending = self.checking && !self.support.contains_key(&offer.id);
+                let processor = if pending && matches!(support, Support::Unknown | Support::Fex(_)) {
                     None
                 } else if support.graphics_package().is_some() && self.refused.contains_key(&offer.id) {
                     processor_text(&Support::MissingGraphics, &offer.id.source)
@@ -857,9 +1010,9 @@ impl View {
                 };
                 facts(app, offer, processor, layout.width, cx)
             }))
-            .children(self.information(app, chosen, layout, cx))
-            .children(self.related(app, true, cx))
-            .children(self.related(app, false, cx))
+            .children(self.information(app, chosen, layout, scale, cx))
+            .children(self.related(app, true, layout.margin, cx))
+            .children(self.related(app, false, layout.margin, cx))
             .into_any_element()
     }
 }

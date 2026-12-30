@@ -32,7 +32,7 @@ pub struct Store(Arc<Inner>);
 type MakeSpec = Box<dyn Fn(&Preferences) -> Result<Arc<dyn Engine>, NoSpec> + Send + Sync>;
 
 struct Inner {
-    environment: Option<Arc<Environment>>,
+    hardware: Option<Arc<crate::processor::Hardware>>,
     sources: Vec<Box<dyn Source>>,
     /// Makes the engine for the spec of the machine, if it has one, by what the user wants.
     make_spec: MakeSpec,
@@ -140,26 +140,26 @@ impl Store {
         if environment.has_pacman() {
             sources.push(Box::new(Distro::new(hardware.clone(), alpm.clone())));
         }
-        sources.push(Box::new(Flatpak::new(hardware, alpm.clone())));
+        sources.push(Box::new(Flatpak::new(hardware.clone(), alpm.clone())));
         if environment.has_pacman() {
             sources.push(Box::new(aur.clone()));
         }
         let direct = Direct::new(environment.clone(), alpm, aur.clone());
         let history = History::new(Some(environment.data.join("dwerg/store/history.json")));
-        let machine = Some(environment.clone());
+        let lock = Some(environment.cache.join("transaction.lock"));
         let age = Arc::default();
         let make_spec: MakeSpec = Box::new(move |preferences| {
             let spec = FormalSpec::new(environment.clone(), aur.clone(), Arc::clone(&age), preferences)?;
             Ok(Arc::new(spec) as Arc<dyn Engine>)
         });
-        Self::made(sources, make_spec, Arc::new(direct), preferences, history, machine)
+        Self::made(sources, make_spec, Arc::new(direct), preferences, history, lock, Some(hardware))
     }
 
     /// A store of these. `spec` is the engine for a machine that has a spec.
     pub fn with(sources: Vec<Box<dyn Source>>, spec: Option<Arc<dyn Engine>>, direct: Box<dyn Engine>) -> Self {
         let none = || NoSpec::None(Error::Unsupported("this computer has no FormalSpec configuration".into()));
         let make_spec: MakeSpec = Box::new(move |_| spec.clone().ok_or_else(none));
-        Self::made(sources, make_spec, Arc::from(direct), Preferences::default(), History::new(None), None)
+        Self::made(sources, make_spec, Arc::from(direct), Preferences::default(), History::new(None), None, None)
     }
 
     fn made(
@@ -168,16 +168,15 @@ impl Store {
         direct: Arc<dyn Engine>,
         preferences: Preferences,
         history: Arc<History>,
-        environment: Option<Arc<Environment>>,
+        lock: Option<PathBuf>,
+        hardware: Option<Arc<crate::processor::Hardware>>,
     ) -> Self {
-        let lock = environment.as_ref().map(|machine| machine.cache.join("transaction.lock"));
         let chosen = Mutex::new((preferences.clone(), direct.clone()));
         let mut read = Read::default();
         read.listings.resize_with(sources.len(), Part::default);
         read.machine.resize_with(sources.len(), Part::default);
         let (read, turn) = (Mutex::new(read), Mutex::default());
-        let store =
-            Self(Arc::new(Inner { environment, sources, make_spec, chosen, direct, read, history, turn, lock }));
+        let store = Self(Arc::new(Inner { sources, make_spec, chosen, direct, read, history, turn, lock, hardware }));
         store.prefer(preferences);
         store
     }
@@ -241,7 +240,7 @@ impl Store {
     /// Shows the local catalogue before fetching missing or stale lists. Custom stores stay local.
     pub async fn startup(&self, local: impl FnOnce(Arc<Catalog>)) -> Arc<Catalog> {
         let catalog = self.load().await;
-        if self.0.environment.is_none() {
+        if self.0.hardware.is_none() {
             return catalog;
         }
         local(catalog.clone());
@@ -298,7 +297,8 @@ impl Store {
             let listings: Vec<_> =
                 inner.read().listings.iter().flat_map(|part| &part.what).cloned().chain(found).collect();
             let machine = inner.read_machine().0;
-            let catalog = Catalog::on(inner.info(), listings, &machine, inner.environment.as_deref());
+            let catalog =
+                Catalog::on(inner.info(), listings, &machine, inner.hardware.as_ref().map(|h| h.environment.as_ref()));
             (with_offers(&catalog, catalog.search(&query), &ids), failed)
         })
         .await
@@ -336,8 +336,8 @@ impl Store {
     }
 
     /// Reads only the selected app's metadata. A remote lookup can wait for the network.
-    pub fn permissions(&self, offer: &Offer) -> Vec<crate::Permission> {
-        self.0.sources.iter().find(|s| s.has(&offer.id.source)).map_or_else(Vec::new, |s| s.permissions(offer))
+    pub fn permissions(&self, offer: &Offer) -> Option<Vec<crate::Permission>> {
+        self.0.sources.iter().find(|s| s.has(&offer.id.source))?.permissions(offer)
     }
 
     /// Which of these installed apps [`Store::update`] would refuse, and why: with FormalSpec those that are not in the list
@@ -390,11 +390,19 @@ impl Store {
     /// Checks recipe and runtime requirements only for the selected app.
     pub fn support(&self, offer: &Offer) -> Support {
         let reach = if self.engine() == EngineKind::FormalSpec { Reach::Machine } else { offer.id.source.reach() };
-        self.0
+        if reach != offer.id.source.reach() && self.refusal(&offer.id).is_some() {
+            return Support::Unspecified;
+        }
+        let answer = self
+            .0
             .sources
             .iter()
             .find(|source| source.has(&offer.id.source))
-            .map_or_else(|| offer.support.clone(), |source| source.support(offer, reach))
+            .map_or_else(|| offer.support.clone(), |source| source.support(offer, reach));
+        if answer == Support::Unknown && self.0.hardware.as_ref().is_some_and(|h| h.environment.arch == "x86_64") {
+            return Support::Unspecified;
+        }
+        answer
     }
 
     /// Installs an app.
@@ -412,15 +420,17 @@ impl Store {
             if offer.installed.is_none() && is_done_already(engine, machine, &offer)? {
                 return Ok(());
             }
+            let mut graphics = graphics;
             if matches!(offer.id.source, SourceId::Flatpak(_)) {
                 let current = store.support(&offer);
-                if current != offer.support
+                if !offer.support.covers(&current)
                     && (current.incompatible()
                         || matches!(current, Support::Fex(_))
                         || matches!(offer.support, Support::Fex(_)))
                 {
                     return Err(Error::Stale);
                 }
+                graphics = current.graphics_package();
             }
             if let Some(id) = graphics {
                 let catalog = store.catalog();
@@ -558,7 +568,10 @@ impl Store {
             let result = match (result, lost) {
                 (Err(error), Some(why))
                     if job.has_begun()
-                        && !matches!(error, Error::Denied | Error::Unknown(_) | Error::Partly { .. }) =>
+                        && !matches!(
+                            error,
+                            Error::Denied | Error::AuthenticationUnavailable | Error::Unknown(_) | Error::Partly { .. }
+                        ) =>
                 {
                     Err(Error::Unknown(format!("{error}; {why}")))
                 }
@@ -574,7 +587,15 @@ impl Store {
             if let Err(error) = settled {
                 tracing::warn!("{error}");
             }
-            if job.has_moved_lists() {
+            // Installing a dependency can change the interpreter registration or the root filesystem.
+            let recheck = inner
+                .hardware
+                .as_ref()
+                .filter(|h| h.environment.arch == "aarch64" && (job.has_begun() || before != after));
+            if let Some(hardware) = recheck {
+                hardware.refresh();
+            }
+            if job.has_moved_lists() || recheck.is_some() {
                 inner.load();
             } else {
                 inner.publish();
@@ -826,7 +847,8 @@ impl Inner {
             let listings = read.listings.iter().flat_map(|part| &part.what).cloned().collect();
             (listings, read.machine.iter().flat_map(|part| &part.what).cloned().collect::<Vec<_>>())
         };
-        let mut catalog = Catalog::on(self.info(), listings, &machine, self.environment.as_deref());
+        let mut catalog =
+            Catalog::on(self.info(), listings, &machine, self.hardware.as_ref().map(|h| h.environment.as_ref()));
         if let Err(error) = self.engine().ready() {
             tracing::warn!("FormalSpec: {error}");
             catalog.failed.push(("FormalSpec".into(), error));

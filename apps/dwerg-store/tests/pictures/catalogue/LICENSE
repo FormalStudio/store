@@ -1,0 +1,7 @@
+These are the application icons from the Flathub AppStream catalogue.
+Each PNG is the original icon linked from https://flathub.org/api/v2/appstream/
+followed by its application ID. The tests use it to identify that app.
+The Backgrounds test uses GNOME Image Viewer's icon.
+
+apps.tsv lists the AppStream ID, name, summary, developer, categories and
+project licence. The icons and names belong to the respective projects.

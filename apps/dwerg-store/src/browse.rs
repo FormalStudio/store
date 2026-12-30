@@ -30,7 +30,7 @@ impl View {
         self.link(open.tooltip(format!("View {}", app.name)), Page::App(app.id.clone()), cx)
     }
 
-    fn slide(&self, app: &Entry, layout: Layout, cx: &Context<Self>) -> Div {
+    fn slide(&self, app: &Entry, layout: Layout, scale: f32, cx: &Context<Self>) -> Div {
         let (padding, width, height) = layout.preview();
         let info = v_flex()
             .gap(px(18.))
@@ -38,17 +38,18 @@ impl View {
             .items_start()
             .child(app_label(app, true, false, cx).w_full())
             .child(self.open_app(app, true, cx));
-        let preview = app.screenshots.first().and_then(|s| picture(s, &app.name, width, height)).map(|shot| {
-            let id = app.id.clone();
-            shot.id(format!("preview-{id}")).on_error(cx.listener(
-                move |this, _: &nd::components::ImageFailed, _, cx| {
-                    if let Some(picks) = this.picks.get_mut() {
-                        picks.image_failed(&id);
-                        cx.notify();
-                    }
-                },
-            ))
-        });
+        let preview =
+            app.screenshots.first().and_then(|s| picture_at(s, &app.name, width, height, scale)).map(|shot| {
+                let id = app.id.clone();
+                shot.id(format!("preview-{id}")).on_error(cx.listener(
+                    move |this, _: &nd::components::ImageFailed, _, cx| {
+                        if let Some(picks) = this.picks.get_mut() {
+                            picks.image_failed(&id);
+                            cx.notify();
+                        }
+                    },
+                ))
+            });
         let line = if layout.narrow {
             v_flex().child(info.w_full())
         } else {
@@ -64,10 +65,12 @@ impl View {
             .on_tap(cx.listener(move |this, _: &TapEvent, _, cx| this.show(Page::App(id.clone()), cx)))
     }
 
-    fn highlights(&self, picks: &Picks, layout: Layout, cx: &Context<Self>) -> Div {
+    fn highlights(&self, picks: &Picks, layout: Layout, scale: f32, cx: &Context<Self>) -> Div {
         let height = layout.featured_height();
-        let slides =
-            picks.featured.iter().map(|app| div().size_full().p(px(4.)).child(self.slide(app, layout, cx).h_full()));
+        let slides = picks
+            .featured
+            .iter()
+            .map(|app| div().size_full().p(px(4.)).child(self.slide(app, layout, scale, cx).h_full()));
         section("Featured").child(shelf_edges(
             carousel("featured", &picks.banner)
                 .bleed(layout.margin)
@@ -151,7 +154,7 @@ impl View {
         })
     }
 
-    pub(crate) fn explore(&self, layout: Layout, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn explore(&self, layout: Layout, scale: f32, cx: &Context<Self>) -> AnyElement {
         let picks = self.picks();
         let mut page = v_flex().gap(px(24.)).w_full();
         let center = |status: AnyElement| {
@@ -199,7 +202,7 @@ impl View {
             page = page.child(note("Fetching app catalogues…", cx));
         }
         if !picks.featured.is_empty() {
-            page = page.child(self.highlights(picks, layout, cx));
+            page = page.child(self.highlights(picks, layout, scale, cx));
         }
         if !picks.categories.is_empty() {
             page = page.child(self.tiles(picks, layout, cx));

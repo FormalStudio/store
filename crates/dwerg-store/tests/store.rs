@@ -216,6 +216,8 @@ fn a_no_and_a_lock_are_told_apart() {
     assert_eq!(finish(&store.install(&btop), true).result, Err(Error::Busy));
     machine.write("deny", b"");
     assert_eq!(finish(&store.install(&btop), true).result, Err(Error::Denied));
+    machine.write("no-agent", b"");
+    assert_eq!(finish(&store.install(&btop), true).result, Err(Error::AuthenticationUnavailable));
 }
 
 #[test]
@@ -253,13 +255,41 @@ fn flatpak_access_comes_from_the_selected_installation_and_version() {
     block_on(store.load());
     let mut paint = offer(&store, &flathub("org.example.Paint"));
     assert_eq!(
-        store.permissions(&paint),
+        store.permissions(&paint).unwrap(),
         [Audio, X11, Graphics, Files { location: "xdg-pictures".into(), read_only: true }]
     );
     paint.installed = Some(Installed { reach: Reach::Machine, ..Default::default() });
-    assert_eq!(store.permissions(&paint), [Network, Files { location: "home".into(), read_only: false }]);
+    assert_eq!(store.permissions(&paint).unwrap(), [Network, Files { location: "home".into(), read_only: false }]);
     paint.id.reference = "--help".into();
-    assert!(store.permissions(&paint).is_empty());
+    assert!(store.permissions(&paint).is_none());
+}
+
+#[test]
+fn flatpak_permissions_distinguish_missing_metadata_and_grants_outside_the_sandbox() {
+    use dwerg_store::Permission::*;
+    let machine = Machine::new();
+    let store = machine.store();
+    block_on(store.load());
+    let paint = offer(&store, &flathub("org.example.Paint"));
+    assert_eq!(store.permissions(&paint), None);
+    machine.write("paint-remote", b"[bad");
+    assert_eq!(store.permissions(&paint), None);
+    machine.write("paint-remote", b"[Application]\nname=org.example.Paint\n");
+    assert_eq!(store.permissions(&paint), Some(vec![]));
+    machine.write("paint-remote", b"[Context]\nsockets=ssh-auth;gpg-agent;pcsc;\ndevices=kvm;usb;\nfeatures=bluetooth;\n[Session Bus Policy]\norg.freedesktop.Flatpak=talk\norg.example.Denied=none\n[System Bus Policy]\norg.example.Manager=own\n");
+    assert_eq!(
+        store.permissions(&paint).unwrap(),
+        [
+            Ssh,
+            Gpg,
+            SmartCards,
+            Kvm,
+            Usb,
+            Bluetooth,
+            HostCommands,
+            Service { system: true, name: "org.example.Manager".into(), own: true }
+        ]
+    );
 }
 
 #[test]
@@ -2471,10 +2501,14 @@ fn processor_support_uses_the_package_and_the_remote_branch() {
     machine.write("root/proc/device-tree/compatible", b"vendor,board\0apple,arm-platform\0");
     let desc = "%NAME%\nexample\n\n%VERSION%\n1-1\n\n%ARCH%\nany\n\n";
     machine.write("root/var/lib/pacman/sync/core.db", &gzip(&machine::archive(&[("example-1-1/desc", desc)])));
+    machine.write(
+        "root/var/lib/flatpak/appstream/flathub/aarch64/active/appstream.xml",
+        FLATHUB.replace("x86_64", "aarch64").as_bytes(),
+    );
     machine.write("remote-flathub", b"app/org.example.Notes/aarch64/stable\t2.1\tn\napp/org.example.Notes/x86_64/stable\t2.2\tm\napp/org.example.Paint/x86_64/stable\t1.0\tp\n");
     let store = Store::of(Environment { arch: "aarch64".into(), ..machine.environment() }, Preferences::default());
     let catalog = block_on(store.load());
-    assert_eq!(offer(&store, &distro("example")).support, Support::AppleSilicon);
+    assert_eq!(offer(&store, &distro("example")).support, Support::Unspecified);
     assert_eq!(offer(&store, &distro("btop")).support, Support::Unknown);
     let notes = catalog.get(&AppId("org.example.Notes".into())).unwrap();
     let flatpaks: Vec<_> = notes.offers.iter().filter(|o| matches!(o.id.source, SourceId::Flatpak(_))).collect();
@@ -2541,7 +2575,7 @@ fn processor_support_checks_the_interpreter_once_and_the_aur_per_recipe() {
     let paint = found(&store, "paint", &aur("paint-bin"));
     assert_eq!(store.support(&paint), Support::Unknown);
     for (arch, expected) in
-        [("x86_64", Support::X86Only), ("any", Support::AppleSilicon), ("aarch64", Support::AppleSilicon)]
+        [("x86_64", Support::X86Only), ("any", Support::Unspecified), ("aarch64", Support::AppleSilicon)]
     {
         let recipe = format!("pkgbase = paint-bin\n arch = {arch}\npkgname = paint-bin\n");
         *machine.offered.lock().unwrap() = vec![("paint-bin".into(), String::new(), vec![(".SRCINFO".into(), recipe)])];
@@ -2694,4 +2728,345 @@ fn processor_support_uses_the_remote_build_when_formalspec_found_just_the_app_id
     assert_eq!(offers.len(), 1);
     assert_eq!(offers[0].id.reference, PAINT);
     assert_eq!(store.support(offers[0]), dwerg_store::Support::MissingFex);
+}
+
+#[test]
+fn processor_review_an_x86_64_v3_package_is_native_on_a_pc() {
+    let machine = Machine::new();
+    let of = |arch: &str| format!("%NAME%\nfirefox\n\n%VERSION%\n1-1\n\n%ARCH%\n{arch}\n\n");
+    machine
+        .write("root/var/lib/pacman/sync/core.db", &gzip(&machine::archive(&[("firefox-1-1/desc", &of("x86_64_v3"))])));
+    let store = machine.store();
+    block_on(store.load());
+    let firefox = offer(&store, &distro("firefox"));
+    assert!(!store.support(&firefox).incompatible(), "{:?}", store.support(&firefox));
+}
+
+#[test]
+fn processor_review_an_addon_of_a_remote_is_still_listed() {
+    let machine = Machine::new();
+    let addon = "<component type=\"addon\"><id>org.example.Paint.Brushes</id><extends>org.example.Paint</extends><name>Brushes</name><summary>More</summary><bundle type=\"flatpak\">runtime/org.example.Paint.Brushes/x86_64/stable</bundle></component></components>";
+    machine.write(
+        "root/var/lib/flatpak/appstream/flathub/x86_64/active/appstream.xml",
+        FLATHUB.replace("</components>", addon).as_bytes(),
+    );
+    let catalog = block_on(machine.store().load());
+    assert!(catalog.get(&AppId("org.example.Paint.Brushes".into())).is_some());
+}
+
+#[test]
+fn processor_review_a_base_app_is_not_listed() {
+    let machine = Machine::new();
+    let mut remote = fs::read_to_string(machine.path("remote-flathub")).unwrap();
+    remote.push_str("app/org.electronjs.Electron2.BaseApp/x86_64/25.08\t1.0\te\n");
+    machine.write("remote-flathub", remote.as_bytes());
+    let store = machine.store();
+    let catalog = block_on(store.load());
+    let names: Vec<_> = catalog.apps().iter().map(|app| (app.name.clone(), app.kind)).collect();
+    assert!(!names.iter().any(|(name, _)| name.contains("BaseApp")), "{names:?}");
+}
+
+#[test]
+fn processor_review_an_arm_only_flatpak_is_not_listed_on_a_pc() {
+    let machine = Machine::new();
+    machine.write(
+        "root/var/lib/flatpak/appstream/flathub/aarch64/active/appstream.xml",
+        FLATHUB.replace("x86_64", "aarch64").replace("Paint", "Fan").as_bytes(),
+    );
+    let mut remote = fs::read_to_string(machine.path("remote-flathub")).unwrap();
+    remote.push_str("app/org.example.Fan/aarch64/stable\t1.0\te\n");
+    machine.write("remote-flathub", remote.as_bytes());
+    let store = machine.store();
+    let catalog = block_on(store.load());
+    assert!(catalog.get(&AppId("org.example.Fan".into())).is_none());
+    assert!(!fs::read_to_string(machine.path("log")).unwrap().contains("--arch=aarch64"));
+}
+
+#[test]
+fn processor_review_a_retry_after_the_graphics_are_there_goes_on() {
+    let machine = fex_machine();
+    let package = "%NAME%\naurora-flatpak-gl-x86_64\n\n%VERSION%\n9-1\n\n%ARCH%\nany\n\n%CSIZE%\n37416199\n\n";
+    machine.write(
+        "root/var/lib/pacman/sync/core.db",
+        &gzip(&machine::archive(&[("aurora-flatpak-gl-x86_64-9-1/desc", package)])),
+    );
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let mut paint = offer(&store, &flathub("org.example.Paint"));
+    paint.support = store.support(&paint);
+    let installed = r#"printf 'org.freedesktop.Platform.GL.aurora/x86_64/25.08\tsystem\n' > "$M/installed-platforms""#;
+    machine.write("after", installed.as_bytes());
+    machine.write("gone", b"");
+    let first = finish(&store.install(&paint), true).result;
+    assert!(matches!(first, Err(Error::Partly { .. })), "{first:?}");
+    fs::remove_file(machine.path("gone")).unwrap();
+    machine.changes();
+    assert_eq!(
+        finish(&store.install(&paint), true).result,
+        Ok(()),
+        "the button of the notice hands over the same offer"
+    );
+    assert_eq!(machine.changes(), ["flatpak install -y --system flathub app/org.example.Paint/x86_64/stable"]);
+}
+
+#[test]
+fn processor_review_check_again_sees_fex_that_was_set_up_since() {
+    let machine = fex_machine();
+    machine.write("root/proc/sys/fs/binfmt_misc/status", b"disabled\n");
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let id = flathub("org.example.Paint");
+    assert_eq!(store.support(&offer(&store, &id)), dwerg_store::Support::MissingFex);
+    machine.write("root/proc/sys/fs/binfmt_misc/status", b"enabled\n");
+    block_on(store.refresh());
+    assert_ne!(store.support(&offer(&store, &id)), dwerg_store::Support::MissingFex);
+}
+
+#[test]
+fn processor_review_any_makes_no_native_claim() {
+    let machine = fex_machine();
+    let desc = "%NAME%\nwrapper\n\n%VERSION%\n1-1\n\n%ARCH%\nany\n\n";
+    machine.write("root/var/lib/pacman/sync/core.db", &gzip(&machine::archive(&[("wrapper-1-1/desc", desc)])));
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let support = store.support(&offer(&store, &distro("wrapper")));
+    assert!(!support.incompatible() && support != dwerg_store::Support::AppleSilicon);
+}
+
+#[test]
+fn processor_review_the_plan_includes_extensions_and_transitive_packages_once() {
+    let machine = fex_machine();
+    let graphics = "%NAME%\naurora-flatpak-gl-x86_64\n\n%VERSION%\n9-1\n\n%ARCH%\nany\n\n%CSIZE%\n37416199\n\n%DEPENDS%\nmesa\ntools\n\n";
+    let mesa = "%NAME%\nmesa\n\n%VERSION%\n1-1\n\n%ARCH%\naarch64\n\n%CSIZE%\n120\n\n%DEPENDS%\nloader>=1\n\n";
+    let tools = "%NAME%\ntools\n\n%VERSION%\n1-1\n\n%ARCH%\naarch64\n\n%CSIZE%\n400\n\n%DEPENDS%\nloader\n\n";
+    let loader = "%NAME%\nloader\n\n%VERSION%\n1-1\n\n%ARCH%\naarch64\n\n%CSIZE%\n50\n\n%DEPENDS%\nmesa\n\n";
+    machine.write(
+        "root/var/lib/pacman/sync/core.db",
+        &gzip(&machine::archive(&[
+            ("aurora-flatpak-gl-x86_64-9-1/desc", graphics),
+            ("mesa-1-1/desc", mesa),
+            ("tools-1-1/desc", tools),
+            ("loader-1-1/desc", loader),
+        ])),
+    );
+    machine.write("extensions", b"[Extension org.freedesktop.Platform.GL]\nversions = 25.08;25.08-extra;1.4\nsubdirectories = true\nno-autodownload = true\ndownload-if = active-gl-driver\n[Extension org.freedesktop.Platform.codecs-extra]\nversion = 25.08-extra\n[Extension org.freedesktop.Platform.Locale]\nlocale-subset = true\n[Extension org.freedesktop.Platform.Debug]\nno-autodownload = true\n");
+    machine.write("platforms", b"runtime/org.freedesktop.Platform/x86_64/25.08\t260.3 MB\nruntime/org.freedesktop.Platform.GL.default/x86_64/25.08\t147.8 MB\nruntime/org.freedesktop.Platform.GL.default/x86_64/25.08-extra\t147.9 MB\nruntime/org.freedesktop.Platform.GL.nvidia/x86_64/25.08\t100 MB\nruntime/org.freedesktop.Platform.codecs-extra/x86_64/25.08-extra\t14.8 MB\nruntime/org.freedesktop.Platform.Locale/x86_64/25.08\t380.1 MB\nruntime/org.freedesktop.Platform.Debug/x86_64/25.08\t900 MB\n");
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let paint = offer(&store, &flathub("org.example.Paint"));
+    let dwerg_store::Support::Fex(plan) = store.support(&paint) else { unreachable!() };
+    assert_eq!(plan.dependencies.len(), 3);
+    assert_eq!(plan.dependencies.iter().filter_map(|d| d.size).sum::<u64>(), 570);
+    assert_eq!(
+        plan.extensions.iter().map(|d| (d.name.as_str(), d.size)).collect::<Vec<_>>(),
+        [
+            ("org.freedesktop.Platform.GL.default/x86_64/25.08", Some(147_800_000)),
+            ("org.freedesktop.Platform.GL.default/x86_64/25.08-extra", Some(147_900_000)),
+            ("org.freedesktop.Platform.codecs-extra/x86_64/25.08-extra", Some(14_800_000)),
+        ]
+    );
+    assert_eq!(plan.locales.len(), 1);
+    assert_eq!(plan.locales[0].size, Some(380_100_000));
+    machine.write("installed-platforms", b"org.freedesktop.Platform.GL.default/x86_64/25.08\tsystem\n");
+    let dwerg_store::Support::Fex(plan) = store.support(&paint) else { unreachable!() };
+    assert_eq!(plan.extensions.len(), 2);
+}
+
+#[test]
+fn processor_review_graphics_failure_never_starts_flatpak() {
+    let machine = fex_machine();
+    let package = "%NAME%\naurora-flatpak-gl-x86_64\n\n%VERSION%\n9-1\n\n%ARCH%\nany\n\n%CSIZE%\n37416199\n\n";
+    machine.write(
+        "root/var/lib/pacman/sync/core.db",
+        &gzip(&machine::archive(&[("aurora-flatpak-gl-x86_64-9-1/desc", package)])),
+    );
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let mut paint = offer(&store, &flathub("org.example.Paint"));
+    paint.support = store.support(&paint);
+    machine.write("refuses", b"aurora-flatpak-gl-x86_64");
+    assert!(finish(&store.install(&paint), true).result.is_err());
+    assert_eq!(machine.changes(), ["helper install aurora-flatpak-gl-x86_64"]);
+}
+
+#[test]
+fn processor_review_an_installed_aur_package_has_a_local_architecture() {
+    let machine = Machine::new();
+    machine.write(
+        "root/var/lib/pacman/local/paint-bin-9-1/desc",
+        b"%NAME%\npaint-bin\n\n%VERSION%\n9-1\n\n%ARCH%\nx86_64\n\n",
+    );
+    let store = machine.store();
+    block_on(store.refresh());
+    let paint = offer(&store, &aur("paint-bin"));
+    assert_eq!(store.support(&paint), dwerg_store::Support::Native);
+    let unknown = found(&store, "paint", &aur("libpaint"));
+    assert_eq!(store.support(&unknown), dwerg_store::Support::Unspecified);
+}
+
+#[test]
+fn processor_review_user_flathub_can_describe_a_system_install() {
+    let machine = fex_machine();
+    machine.write("flatpak-remotes", b"flathub\tFlathub\thttps://dl.flathub.org/repo/\tuser\n");
+    machine.write("data/flatpak/appstream/flathub/x86_64/active/appstream.xml", FLATHUB.as_bytes());
+    machine.write("user-only", b"");
+    machine.write(
+        "installed-platforms",
+        b"org.freedesktop.Platform.GL.aurora/x86_64/25.08\tsystem\norg.freedesktop.Platform/x86_64/25.08\tuser\n",
+    );
+    let store = arm_store(&machine, true);
+    block_on(store.load());
+    let paint = offer(&store, &flatpak("flathub", Reach::User, "org.example.Paint"));
+    let dwerg_store::Support::Fex(plan) = store.support(&paint) else { unreachable!() };
+    assert_eq!(plan.runtime.as_ref().unwrap().size, Some(260_300_000));
+}
+
+const RECHECK_PLATFORMS: &[u8] = b"runtime/org.freedesktop.Platform/x86_64/25.08\t260.3 MB\nruntime/org.freedesktop.Platform.Locale/x86_64/25.08\t380.1 MB\n";
+
+/// `flatpak list` shows language packs only with `--all`.
+#[test]
+fn recheck_a_language_pack_that_is_there_is_no_download() {
+    let machine = fex_machine();
+    machine.write("platforms", RECHECK_PLATFORMS);
+    machine.write("extensions", b"[Extension org.freedesktop.Platform.GL]\nversions = 25.08;25.08-extra;1.4\nno-autodownload = true\ndownload-if = active-gl-driver\n[Extension org.freedesktop.Platform.Locale]\nlocale-subset = true\n");
+    machine.write("installed-platforms", b"org.freedesktop.Platform.GL.aurora/x86_64/25.08\tsystem\norg.freedesktop.Platform/x86_64/25.08\tsystem\norg.freedesktop.Platform.Locale/x86_64/25.08\tsystem\n");
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let support = store.support(&offer(&store, &flathub("org.example.Paint")));
+    let dwerg_store::Support::Fex(plan) = support else { unreachable!("{support:?}") };
+    assert_eq!((plan.runtime, plan.extensions, plan.locales), (None, vec![], vec![]));
+}
+
+/// The metadata of org.gnome.Platform 50 and 51 has no `locale-subset`, and Flatpak goes by the name.
+#[test]
+fn recheck_a_language_pack_without_the_key_is_still_an_upper_bound() {
+    let machine = fex_machine();
+    machine.write("platforms", RECHECK_PLATFORMS);
+    machine.write("extensions", b"[Extension org.freedesktop.Platform.GL]\nversions = 25.08;25.08-extra;1.4\nno-autodownload = true\ndownload-if = active-gl-driver\n[Extension org.freedesktop.Platform.Locale]\ndirectory = share/runtime/locale\n");
+    machine.write("installed-platforms", b"org.freedesktop.Platform.GL.aurora/x86_64/25.08\tsystem\n");
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let support = store.support(&offer(&store, &flathub("org.example.Paint")));
+    let dwerg_store::Support::Fex(plan) = support else { unreachable!("{support:?}") };
+    assert_eq!((plan.extensions.len(), plan.locales.len()), (0, 1), "{plan:?}");
+}
+
+#[test]
+fn recheck_an_installed_aur_package_built_for_x86_64_v3_runs_on_a_pc() {
+    let machine = Machine::new();
+    machine.write(
+        "root/var/lib/pacman/local/paint-bin-9-1/desc",
+        b"%NAME%\npaint-bin\n\n%VERSION%\n9-1\n\n%ARCH%\nx86_64_v3\n\n",
+    );
+    let store = machine.store();
+    block_on(store.refresh());
+    let support = store.support(&offer(&store, &aur("paint-bin")));
+    assert!(!support.incompatible(), "{support:?}");
+}
+
+#[test]
+fn recheck_what_formalspec_finds_says_nothing_of_processors_on_a_pc() {
+    let machine = Machine::new();
+    machine.write("flatpak-remotes", b"");
+    let hit = r#"{"id":"flatpak:org.example.Paint","name":"Paint","source":"flatpak","version":"1.0","icon":null,"description":"Draw","installed":false,"installable":true}"#;
+    machine.write("spec-finds", hit.as_bytes());
+    let store = machine.store_with_spec();
+    block_on(store.load());
+    let paint = found(&store, "paint", &flathub("org.example.Paint"));
+    assert_ne!(store.support(&paint), dwerg_store::Support::Unknown);
+}
+
+#[test]
+fn recheck_a_remote_only_the_user_has_is_refused_for_what_it_is() {
+    let machine = fex_machine();
+    machine.write("flatpak-remotes", b"hub\tHub\thttps://hub.example.org/\tuser\n");
+    machine.write("data/flatpak/appstream/hub/x86_64/active/appstream.xml", FLATHUB.as_bytes());
+    fs::copy(machine.path("remote-flathub"), machine.path("remote-hub")).unwrap();
+    machine.write("user-only", b"");
+    let store = arm_store(&machine, true);
+    block_on(store.load());
+    let paint = offer(&store, &flatpak("hub", Reach::User, "org.example.Paint"));
+    assert_ne!(store.support(&paint), dwerg_store::Support::MissingRuntime);
+    assert!(matches!(store.scope(&paint.id), Err(Error::Unsupported(reason)) if reason.contains("only this user")));
+}
+
+#[test]
+fn recheck_an_unavailable_pacman_configuration_is_not_a_rejection() {
+    let machine = Machine::new();
+    let pkg = "%NAME%\neditor\n\n%VERSION%\n1-1\n\n%ARCH%\nx86_64_v4\n\n";
+    machine.write("root/var/lib/pacman/sync/core.db", &gzip(&machine::archive(&[("editor-1-1/desc", pkg)])));
+    let store = machine.store();
+    block_on(store.load());
+    assert!(store.support(&offer(&store, &distro("editor"))).incompatible());
+    machine.write("no-architecture", b"");
+    let store = machine.store();
+    block_on(store.load());
+    assert!(!store.support(&offer(&store, &distro("editor"))).incompatible());
+}
+
+#[test]
+fn recheck_an_install_that_registers_fex_changes_the_next_offer() {
+    use dwerg_store::Support;
+    let machine = fex_machine();
+    machine.write("root/proc/sys/fs/binfmt_misc/status", b"disabled\n");
+    machine.write("installed-platforms", b"org.freedesktop.Platform.GL.aurora/x86_64/25.08\tsystem\n");
+    let package = "%NAME%\nfex-emu\n\n%VERSION%\n9-1\n\n%ARCH%\naarch64\n\n";
+    machine.write("root/var/lib/pacman/sync/core.db", &gzip(&machine::archive(&[("fex-emu-9-1/desc", package)])));
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let id = flathub("org.example.Paint");
+    assert_eq!(store.support(&offer(&store, &id)), Support::MissingFex);
+    machine.write("after", br#"echo enabled > "$M/root/proc/sys/fs/binfmt_misc/status""#);
+    assert_eq!(finish(&store.install(&offer(&store, &distro("fex-emu"))), true).result, Ok(()));
+    assert!(matches!(store.support(&offer(&store, &id)), Support::Fex(_)));
+    assert_ne!(offer(&store, &id).support, Support::MissingFex);
+}
+
+#[test]
+fn recheck_the_plan_includes_runtime_updates_and_matching_session_extensions() {
+    let machine = fex_machine();
+    machine.write("theme", b"'Example'\n");
+    machine.write("desktop", b"example:GNOME\n");
+    machine.write(
+        "installed-platforms",
+        b"org.freedesktop.Platform.GL.aurora/x86_64/25.08\tsystem\norg.freedesktop.Platform/x86_64/25.08\tsystem\n",
+    );
+    machine.write("platform-updates", b"runtime/org.freedesktop.Platform/x86_64/25.08\n");
+    machine.write("platforms", b"runtime/org.freedesktop.Platform/x86_64/25.08\t260.3 MB\nruntime/org.gtk.Gtk3theme.Example/x86_64/3.22\t1.1 MB\nruntime/org.gtk.Gtk3theme.Other/x86_64/3.22\t1.2 MB\nruntime/org.example.Desktop/x86_64/25.08\t3.1 MB\nruntime/org.example.Other/x86_64/25.08\t4.1 MB\n");
+    machine.write("extensions", b"[Extension org.freedesktop.Platform.GL]\nversions=25.08;1.4\n[Extension org.gtk.Gtk3theme]\nversion=3.22\nsubdirectories=true\nno-autodownload=true\ndownload-if=active-gtk-theme\n[Extension org.example.Desktop]\ndownload-if=on-xdg-desktop-kde;on-xdg-desktop-gnome\n[Extension org.example.Other]\ndownload-if=on-xdg-desktop-kde\n");
+    let store = arm_store(&machine, false);
+    block_on(store.load());
+    let paint = offer(&store, &flathub("org.example.Paint"));
+    let dwerg_store::Support::Fex(plan) = store.support(&paint) else { unreachable!() };
+    assert_eq!(plan.runtime.as_ref().unwrap().size, Some(260_300_000));
+    assert_eq!(
+        plan.extensions.iter().map(|d| d.name.as_str()).collect::<Vec<_>>(),
+        ["org.gtk.Gtk3theme.Example/x86_64/3.22", "org.example.Desktop/x86_64/25.08",]
+    );
+}
+
+#[test]
+fn review_a_way_out_of_the_sandbox_is_shown() {
+    let machine = Machine::new();
+    let store = machine.store();
+    block_on(store.load());
+    let paint = offer(&store, &flathub("org.example.Paint"));
+    let mut hidden = Vec::new();
+    for (what, metadata) in [
+        ("commands on the host", "[Context]\nshared=ipc;\n[Session Bus Policy]\norg.freedesktop.Flatpak=talk\n"),
+        ("the whole session bus by name", "[Context]\nshared=ipc;\n[Session Bus Policy]\norg.freedesktop.*=own\n"),
+        ("a system service", "[Context]\nshared=ipc;\n[System Bus Policy]\norg.freedesktop.UDisks2=talk\n"),
+        ("SSH keys", "[Context]\nsockets=wayland;ssh-auth;\n"),
+        ("GPG keys", "[Context]\nsockets=wayland;gpg-agent;\n"),
+        ("smart cards", "[Context]\nsockets=wayland;pcsc;\n"),
+        ("Bluetooth", "[Context]\nfeatures=bluetooth;\n"),
+        ("virtual machines", "[Context]\ndevices=kvm;\n"),
+        ("USB devices", "[Context]\ndevices=usb;\n"),
+    ] {
+        machine.write("paint-remote", metadata.as_bytes());
+        if store.permissions(&paint).unwrap().is_empty() {
+            hidden.push(what);
+        }
+    }
+    assert!(hidden.is_empty(), "granted and not shown: {hidden:?}");
 }
