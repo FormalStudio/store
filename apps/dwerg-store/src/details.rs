@@ -1,6 +1,6 @@
 use dwerg_store::{
     App as Entry, Block, EngineKind, Error, Kind, Offer, OfferId, Permission, Reach, Release, Removal, SourceId,
-    StoreList, Update,
+    StoreList, Support, Update,
 };
 use nd::prelude::*;
 use std::collections::HashMap;
@@ -38,6 +38,25 @@ fn source(app: &Entry, offer: &Offer) -> String {
     name
 }
 
+pub(crate) fn processor_text(support: &Support, source: &SourceId) -> Option<&'static str> {
+    Some(match support {
+        Support::Native => return None,
+        Support::Arm => "Runs natively on ARM.",
+        Support::AppleSilicon => "Runs natively on Apple silicon.",
+        Support::Fex(_) => "x86 only. Runs through FEX.",
+        Support::MissingFex => "x86 only. FEX isn’t set up on this computer.",
+        Support::MissingRoot => "x86 only. FEX needs an x86 system image.",
+        Support::MissingGraphics => "x86 only. The Flatpak graphics extension for FEX is missing.",
+        Support::MissingRuntime => "x86 only. The required Flatpak runtime is unavailable.",
+        Support::MissingPages => "x86 only. FEX needs 4 KB memory pages.",
+        Support::X86Only if *source == SourceId::Aur => "x86 only. Can’t build on this computer.",
+        Support::X86Only => "x86 only. Can’t run on this computer.",
+        Support::ArmOnly => "ARM only. Can’t run on this computer.",
+        Support::Unsupported => "Can’t run on this computer.",
+        Support::Unknown => "Processor support unknown.",
+    })
+}
+
 #[derive(Default)]
 pub(crate) struct Details {
     pub(crate) access: HashMap<OfferId, Vec<Permission>>,
@@ -70,7 +89,7 @@ fn license_name(raw: &str) -> &'static str {
     }
 }
 
-fn facts(app: &Entry, offer: &Offer, width: f32, cx: &App) -> Option<Div> {
+fn facts(app: &Entry, offer: &Offer, processor: Option<&'static str>, width: f32, cx: &App) -> Option<Div> {
     let last = offer.aur.as_ref().and_then(|a| a.modified).or_else(|| app.releases.first()?.date);
     let mut tiles = Vec::new();
     let mut add = |glyph, title: &'static str, value: Option<String>| {
@@ -93,10 +112,15 @@ fn facts(app: &Entry, offer: &Offer, width: f32, cx: &App) -> Option<Div> {
     add(Icon::Download, "Download", offer.download_size.map(size_of));
     add(Icon::Disc3, "On disk", offer.installed_size.map(size_of));
     if let Some(license) = &app.license {
-        add(Icon::FileText, license_name(license), Some(license.clone()));
+        if license_name(license) == "Proprietary" {
+            add(Icon::FileText, "Licence", Some("Proprietary".into()));
+        } else {
+            add(Icon::FileText, license_name(license), Some(license.clone()));
+        }
     }
     add(Icon::User, "Age rating", app.age.map(|age| format!("{age}+")));
     add(Icon::Clock, "Last updated", last.and_then(date));
+    add(Icon::Settings, "Processor", processor.map(str::to_owned));
     add(Icon::ThumbsUp, "AUR votes", offer.aur.as_ref().map(|a| a.votes.to_string()));
     if tiles.is_empty() {
         return None;
@@ -180,6 +204,12 @@ fn release(info: &Release, cx: &App) -> Div {
 
 impl View {
     fn refusal_reason(&self, error: &Error) -> String {
+        if let Error::Unsupported(why) = error
+            && self.support.iter().any(|(id, support)| processor_text(support, &id.source) == Some(why)
+                || support.graphics_package().is_some_and(|provider| *why == format!("Install {} before updating.", provider.name())))
+        {
+            return why.clone();
+        }
         let mut why = crate::transaction::reason(error);
         if crate::transaction::old_spec(error) {
             return why;
@@ -260,11 +290,13 @@ impl View {
         }
         let busy = self.running.is_some() || self.loading || self.checking_removal || self.settings.saving;
         let name = app.name.clone();
-        let target = offer.clone();
+        let mut target = offer.clone();
+        let support = self.support.get(&offer.id).unwrap_or(&offer.support);
+        target.support = support.clone();
         if offer.installed.is_none() && self.recorded.contains(&offer.id) {
             line = line.child(self.refresh_button(cx));
         } else if offer.installed.is_none() {
-            let busy = busy || self.checking || !self.scopes.contains_key(&offer.id);
+            let busy = busy || self.checking || support.incompatible() || !self.scopes.contains_key(&offer.id);
             let caption = if offer.id.source == SourceId::Aur { "Review PKGBUILD" } else { "Install" };
             line = line.child(button("install", caption).accent().tab_stop(!busy).disabled(busy).on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -463,6 +495,12 @@ impl View {
             .gap(px(6.))
             .child(identity(app, false, cx))
             .child(div().pl(px(58.)).child(note(version, cx)));
+        if !self.refused.contains_key(&update.offer)
+            && let Some(fact @ Support::Fex(_)) = self.support.get(&update.offer)
+            && let Some(message) = processor_text(fact, &update.offer.source)
+        {
+            info = info.child(div().pl(px(58.)).child(note(message, cx)));
+        }
         let mut action = None;
         if !update.together {
             if let Some(error) = self.refused.get(&update.offer) {
@@ -607,7 +645,34 @@ impl View {
         } else {
             h_flex().gap(px(20.)).items_center().child(identity.flex_1().min_w_0()).child(actions.max_w(relative(0.55)))
         };
-        v_flex().gap(px(12.)).w_full().child(line.w_full()).child(label(self.plan(offer)).wraps().secondary().w_full())
+        let mut actions = v_flex().gap(px(12.)).w_full().child(line.w_full());
+        let support = self.support.get(&offer.id).unwrap_or(&offer.support);
+        let missing = support.graphics_package().filter(|_| self.refused.contains_key(&offer.id));
+        if let Some(id) = missing
+            && let Some((entry, _)) = self.catalog.with_offer(&id)
+        {
+            let page = crate::Page::App(entry.id.clone());
+            actions = actions.child(h_flex().child(button("view-graphics", format!("View {}", id.name())).focusable().on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.show(page.clone(), cx);
+                    this.source = Some(id.clone());
+                }),
+            )));
+        }
+        if !support.incompatible() || offer.installed.is_some() {
+            actions = actions.child(label(self.plan(offer)).wraps().secondary().w_full());
+        }
+        if let Support::Fex(plan) = support
+            && self.scopes.contains_key(&offer.id)
+        {
+            let packages = plan.graphics.iter().chain(&plan.dependencies).map(|item| ("Graphics for everyone", item));
+            let runtimes = plan.runtime.iter().map(|item| ("Flatpak runtime", item));
+            for (kind, item) in packages.chain(runtimes) {
+                let size = item.size.map_or_else(String::new, |bytes| format!(" ({})", size_of(bytes)));
+                actions = actions.child(label(format!("{kind} · {}{size}", item.name)).wraps().secondary());
+            }
+        }
+        actions
     }
 
     fn information(&self, app: &Entry, offer: Option<&Offer>, layout: Layout, cx: &Context<Self>) -> Option<Div> {
@@ -772,7 +837,17 @@ impl View {
             .w_full()
             .child(self.header_for_app(app, chosen, layout, cx))
             .when(!app.screenshots.is_empty(), |page| page.child(self.gallery(app, layout.width, 560., cx)))
-            .children(chosen.and_then(|offer| facts(app, offer, layout.width, cx)))
+            .children(chosen.and_then(|offer| {
+                let support = self.support.get(&offer.id).unwrap_or(&offer.support);
+                let processor = if self.checking && matches!(support, Support::Unknown | Support::Fex(_)) {
+                    None
+                } else if support.graphics_package().is_some() && self.refused.contains_key(&offer.id) {
+                    processor_text(&Support::MissingGraphics, &offer.id.source)
+                } else {
+                    processor_text(support, &offer.id.source)
+                };
+                facts(app, offer, processor, layout.width, cx)
+            }))
             .children(self.information(app, chosen, layout, cx))
             .children(self.related(app, true, cx))
             .children(self.related(app, false, cx))

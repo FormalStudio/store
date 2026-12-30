@@ -14,7 +14,7 @@ mod transaction;
 mod words;
 
 use async_channel::{Receiver, Sender};
-use dwerg_store::{App as Entry, AppId, Catalog, Error, Event, Offer, OfferId, Question, Store};
+use dwerg_store::{App as Entry, AppId, Catalog, Error, Event, Offer, OfferId, Question, Store, Support};
 use nd::prelude::*;
 use settings::Settings;
 use std::{
@@ -42,7 +42,7 @@ type Failures = Vec<(String, Error)>;
 
 pub enum News {
     Activate,
-    Availability(u64, HashMap<OfferId, Error>, HashMap<OfferId, dwerg_store::Scope>),
+    Availability(u64, HashMap<OfferId, Error>, HashMap<OfferId, dwerg_store::Scope>, HashMap<OfferId, Support>),
     Permissions(u64, OfferId, Vec<dwerg_store::Permission>),
     Removal(u64, String, Box<Offer>, Result<dwerg_store::Removal, Error>),
     File(u64, String, Result<bool, Error>),
@@ -88,6 +88,7 @@ pub struct View {
     checking: bool,
     refused: HashMap<OfferId, Error>,
     scopes: HashMap<OfferId, dwerg_store::Scope>,
+    support: HashMap<OfferId, Support>,
     recorded: HashSet<OfferId>,
     focus: Option<&'static str>,
     files_focused: bool,
@@ -210,6 +211,7 @@ fn start(cx: &mut App, store: Store, width: f32, height: f32, send: Sender<News>
             checking: false,
             refused: HashMap::new(),
             scopes: HashMap::new(),
+            support: HashMap::new(),
             recorded: HashSet::new(),
             failure: None,
             opened: None,
@@ -261,15 +263,23 @@ impl View {
         self.availability_request += 1;
         self.refused.clear();
         self.scopes.clear();
+        self.support.clear();
         let offers: Vec<_> = match self.page {
             Page::App(_) => self
                 .current()
                 .into_iter()
                 .flat_map(|app| &app.offers)
-                .filter(|o| o.installed.is_none() && !self.recorded.contains(&o.id))
-                .map(|o| o.id.clone())
+                .filter(|o| {
+                    o.support == Support::Unknown
+                        || matches!(o.support, Support::Fex(_))
+                        || (o.installed.is_none() && !self.recorded.contains(&o.id))
+                })
+                .cloned()
                 .collect(),
-            Page::Updates => dwerg_store::updates(&self.catalog).into_iter().map(|u| u.offer).collect(),
+            Page::Updates => dwerg_store::updates(&self.catalog)
+                .into_iter()
+                .filter_map(|u| self.catalog.get(&u.app)?.offers.iter().find(|o| o.id == u.offer).cloned())
+                .collect(),
             _ => vec![],
         };
         if let Some(app) = self.current() {
@@ -293,13 +303,39 @@ impl View {
         if self.checking && !self.settings.saving {
             let (store, send, request) = (self.store.clone(), self.send.clone(), self.availability_request);
             let updates = self.page == Page::Updates;
+            let recorded = self.recorded.clone();
             thread::spawn(move || {
                 let mut scopes = HashMap::new();
                 let mut refused = HashMap::new();
+                let mut support = HashMap::new();
                 if updates {
-                    refused.extend(store.update_refusals(&offers));
-                } else {
-                    for id in offers {
+                    let ids = offers.iter().map(|o| o.id.clone()).collect::<Vec<_>>();
+                    refused.extend(store.update_refusals(&ids));
+                }
+                for offer in offers {
+                    let fact = store.support(&offer);
+                    let id = offer.id;
+                    if let Some(provider) = fact.graphics_package() {
+                        if updates || offer.installed.is_some() {
+                            support.insert(id.clone(), fact);
+                            refused.insert(
+                                id,
+                                Error::Unsupported(format!("Install {} before updating.", provider.name())),
+                            );
+                            continue;
+                        }
+                        if let Err(error) = store.scope(&provider) {
+                            refused.insert(id.clone(), error);
+                            support.insert(id, fact);
+                            continue;
+                        }
+                    }
+                    support.insert(id.clone(), fact.clone());
+                    if fact.incompatible() {
+                        if updates && let Some(reason) = details::processor_text(&fact, &id.source) {
+                            refused.insert(id, Error::Unsupported(reason.into()));
+                        }
+                    } else if !updates && offer.installed.is_none() && !recorded.contains(&id) {
                         match store.scope(&id) {
                             Ok(scope) => {
                                 scopes.insert(id, scope);
@@ -310,7 +346,7 @@ impl View {
                         }
                     }
                 }
-                let _ = send.send_blocking(News::Availability(request, refused, scopes));
+                let _ = send.send_blocking(News::Availability(request, refused, scopes, support));
             });
         }
     }
@@ -318,10 +354,11 @@ impl View {
     pub fn hear(&mut self, news: News, cx: &mut Context<Self>) {
         match news {
             News::Activate => cx.defer(App::reopen),
-            News::Availability(request, refused, scopes) if request == self.availability_request => {
+            News::Availability(request, refused, scopes, support) if request == self.availability_request => {
                 self.checking = false;
                 self.refused = refused;
                 self.scopes = scopes;
+                self.support = support;
             }
             News::Permissions(request, id, access) if request == self.availability_request => {
                 self.details.access.insert(id, access);

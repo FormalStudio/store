@@ -112,6 +112,42 @@ Native controls use the desktop motion setting. Pictures stay still even with mo
   actions are available, Update all covers all batches. Call it Update others if any row
   was refused. Explain which updates FormalSpec commits, applies and pushes. Say when everything is up to date and offer to check again.
 
+## Processor support
+
+Show one line of secondary text below the selected source and version. Keep it in the
+reading order before the installation plan. Changing the source changes the line and
+the action together. Keep the picker available even when a build cannot be installed.
+In Updates show the same warning or FEX line below the version, including for a batch.
+Other lists open the app page and have no Install action.
+
+| Build on this computer | Text |
+| --- | --- |
+| Native on ARM | Runs natively on ARM. |
+| Native on Apple silicon | Runs natively on Apple silicon. |
+| Native on x86 | Omit the line. |
+| x86 Flatpak on ARM with FEX | x86 only. Runs through FEX. |
+| No working interpreter | x86 only. FEX isn’t set up on this computer. |
+| No root filesystem | x86 only. FEX needs an x86 system image. |
+| No 4 KiB mode | x86 only. FEX needs 4 KB memory pages. |
+| No sandbox support | x86 only. The Flatpak graphics extension for FEX is missing. |
+| Missing runtime | x86 only. The required Flatpak runtime is unavailable. |
+| x86 build without a working route | x86 only. Can’t run on this computer. |
+| x86 recipe on ARM, even with FEX | x86 only. Can’t build on this computer. |
+| ARM build on x86 | ARM only. Can’t run on this computer. |
+| Other incompatible build | Can’t run on this computer. |
+| No answer | Processor support unknown. |
+
+Disable installation and updates for incompatible builds. Leave Remove available.
+An unknown result leaves the decision to the package manager. The line is text in the
+accessibility tree and wraps at the same width as the plan.
+
+When the Store can supply the missing graphics support, show the FEX line. Before
+Install, list each extra download with its size under the plan. Say which package
+installs graphics for everyone and which runtime Flatpak installs. Leave out what is
+already installed. Install the package first with the selected engine. If the engine
+refuses it, link to the package and keep Install disabled. Never select another source
+to get around a refusal.
+
 ## Changes
 
 Keep the active operation visible while browsing. Give its name and current step, progress

@@ -45,10 +45,18 @@ impl Catalog {
         self.apps.iter().find_map(|app| Some((app, app.offers.iter().find(|offer| offer.id == *id)?)))
     }
 
-    /// The entry that has this offer, or a Flatpak of the same remote in the other installation.
+    /// FormalSpec can return just the app ID, without the architecture published by the remote.
     pub(crate) fn with_same(&self, id: &OfferId) -> Option<(&Arc<App>, &Offer)> {
         self.with_offer(id).or_else(|| {
-            self.apps.iter().find_map(|app| Some((app, app.offers.iter().find(|offer| offer.id.is_same(id))?)))
+            let SourceId::Flatpak(remote) = &id.source else { return None };
+            let branch = id.flatpak_branch()?;
+            self.apps.iter().find_map(|app| {
+                let found = app.offers.iter().find(|offer| {
+                    matches!(&offer.id.source, SourceId::Flatpak(other) if remote.name == other.name)
+                        && offer.id.flatpak_branch() == Some(branch)
+                })?;
+                Some((app, found))
+            })
         })
     }
 
@@ -258,14 +266,14 @@ fn mark(apps: &mut Vec<App>, machine: &[OnMachine], source_name: impl Fn(&Source
     let mut unlisted: Vec<_> = there.into_values().filter(|(_, seen)| !seen).map(|(on, _)| on).collect();
     unlisted.sort_by(|a, b| a.id.cmp(&b.id));
     // A copy from the other installation, or from a remote that has gone since, belongs to the entry of the same Flatpak.
-    let mut flatpaks: HashMap<String, usize> = HashMap::new();
+    let mut flatpaks = HashMap::new();
     for (at, app) in apps.iter().enumerate() {
-        for offer in app.offers.iter().filter(|offer| matches!(offer.id.source, SourceId::Flatpak(_))) {
-            flatpaks.entry(offer.id.reference.clone()).or_insert(at);
+        for (name, branch) in app.offers.iter().filter_map(|offer| offer.id.flatpak_branch()) {
+            flatpaks.entry((name.to_owned(), branch.to_owned())).or_insert(at);
         }
     }
     unlisted.retain(|on| {
-        let at = matches!(on.id.source, SourceId::Flatpak(_)).then(|| flatpaks.get(&on.id.reference)).flatten();
+        let at = on.id.flatpak_branch().and_then(|(name, branch)| flatpaks.get(&(name.to_owned(), branch.to_owned())));
         if let Some(at) = at {
             apps[*at].offers.push(offer_of(on, source_name(&on.id.source)));
         }
@@ -310,6 +318,7 @@ fn offer_of(on: &OnMachine, source_name: String) -> Offer {
         installed: Some(on.installed.clone()),
         aur: None,
         verified: false,
+        support: Default::default(),
     }
 }
 

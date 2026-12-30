@@ -170,6 +170,7 @@ fn game() -> Entry {
         installed: None,
         aur: None,
         verified: true,
+        support: Support::Native,
     };
     Entry {
         id, kind: Kind::Desktop, name: "0 A.D.".into(), summary: "Real-time strategy game".into(),
@@ -479,6 +480,54 @@ fn render(out: &Path, narrow: bool, wide: bool, preview: &Path) {
     print("explore", &|_, _| {});
     print("back", &|_, _| {});
     print("app", &details);
+    for (name, support, index) in [
+        ("processor-arm", Support::Arm, 0),
+        ("processor-apple", Support::AppleSilicon, 0),
+        (
+            "processor-fex",
+            Support::Fex(Box::new(dwerg_store::FexPlan {
+                graphics: Some(dwerg_store::Download {
+                    name: "aurora-flatpak-gl-x86_64".into(),
+                    size: Some(37_416_199),
+                }),
+                runtime: Some(dwerg_store::Download {
+                    name: "org.freedesktop.Platform/x86_64/25.08".into(),
+                    size: Some(260_300_000),
+                }),
+                branch: Some("25.08".into()),
+                dependencies: vec![],
+            })),
+            1,
+        ),
+        ("processor-no-fex", Support::MissingFex, 1),
+        ("processor-no-graphics", Support::MissingGraphics, 1),
+        ("processor-no-runtime", Support::MissingRuntime, 1),
+        ("processor-no-root", Support::MissingRoot, 1),
+        ("processor-pages", Support::MissingPages, 1),
+        ("processor-x86", Support::X86Only, 1),
+        ("processor-arm-only", Support::ArmOnly, 1),
+        ("processor-unknown", Support::Unknown, 0),
+        ("processor-other", Support::Unsupported, 0),
+        ("processor-aur", Support::X86Only, 1),
+    ] {
+        print(name, &|v, cx| {
+            let mut entry = if name == "processor-aur" {
+                (**catalog.get(&AppId("com.spotify.Client".into())).unwrap()).clone()
+            } else {
+                (**app).clone()
+            };
+            if name == "processor-fex" {
+                entry.offers[0].support = Support::AppleSilicon;
+                entry.offers[1].download_size = Some(160_600_000);
+            }
+            entry.offers[index].support = support.clone();
+            let selected = entry.offers[index].id.clone();
+            let page = Page::App(entry.id.clone());
+            v.catalog = Arc::new(Catalog::new(vec![], vec![Listing { app: entry, aliases: vec![] }], &[]));
+            v.show(page, cx);
+            v.source = Some(selected);
+        });
+    }
     print("formal-install", &|v, cx| {
         v.store = spec.clone();
         details(v, cx);
