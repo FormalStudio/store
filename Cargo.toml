@@ -20,7 +20,7 @@ nd-icons = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565
 nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "1b565df87ce957233558be4eb2825c156afe37c6" }
 
 # The gate that says what of a built package acts with the rights of root.
-fspec-gate = { git = "https://github.com/FormalStudio/formalspec", rev = "1ed88eb56b42df5e59523c20d0fada440aa4b8cb" }
+fspec-gate = { git = "https://github.com/FormalStudio/formalspec", rev = "75429a131ff8508202c7128355bb5cb2c1f85d17" }
 
 async-channel = "2"
 async-io = "2"

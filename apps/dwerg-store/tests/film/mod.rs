@@ -1,6 +1,8 @@
 //! Run with STORE_SHOTS set to the destination for a light and dark print of every page.
 #![allow(clippy::unwrap_used, reason = "a missing view, renderer or picture fails the test")]
 
+#[path = "../support/pictures.rs"]
+mod pictures;
 mod presses;
 #[path = "../support/mod.rs"]
 mod support;
@@ -11,10 +13,11 @@ use gpui::HeadlessAppContext;
 use gpui_platform::{current_headless_renderer, current_platform};
 use nd_backend_gpui::{GpuiBackend, GpuiChrome, GpuiHost};
 use nd_theme::{OsTheme, Scheme};
+use pictures::Pictures;
 use std::path::Path;
 
 // The fake's pictures live on example.org. Exercise the real decoder without a network.
-fn local_pictures(catalog: &Catalog, preview: &Path) -> Arc<Catalog> {
+fn local_pictures(catalog: &Catalog, pictures: &Pictures, preview: &Path) -> Arc<Catalog> {
     let mut machine = support::packages(5);
     for package in &mut machine {
         package.installed.update = false;
@@ -76,7 +79,7 @@ fn local_pictures(catalog: &Catalog, preview: &Path) -> Arc<Catalog> {
             } else {
                 (Path::new("tests/pictures").join(format!("{scene}.webp")), (384, 240))
             };
-            picture.url = path.canonicalize().unwrap().to_string_lossy().into_owned();
+            picture.url = pictures.show(&path);
             (picture.width, picture.height) = size;
         }
     }
@@ -84,7 +87,7 @@ fn local_pictures(catalog: &Catalog, preview: &Path) -> Arc<Catalog> {
     Arc::new(Catalog::new(catalog.sources.clone(), entries, &machine))
 }
 
-fn front_page(catalog: &Catalog) -> Vec<Arc<Entry>> {
+fn front_page(catalog: &Catalog, pictures: &Pictures) -> Vec<Arc<Entry>> {
     let mut entries = catalog.apps().to_vec();
     for entry in &mut entries {
         if matches!(&entry.icon, Some(Artwork::Named(_))) {
@@ -114,11 +117,11 @@ fn front_page(catalog: &Catalog) -> Vec<Arc<Entry>> {
         };
         if id == "com.play0ad.zeroad" {
             let folder = Path::new("tests/pictures/0ad").canonicalize().unwrap();
-            app.icon = Some(Artwork::File(folder.join("icon.png")));
+            app.icon = Some(Artwork::Web(pictures.show(&folder.join("icon.png"))));
             app.screenshots.push(dwerg_store::Screenshot {
                 caption: None,
                 images: vec![dwerg_store::Image {
-                    url: folder.join("1.png").to_string_lossy().into_owned(),
+                    url: pictures.show(&folder.join("1.png")),
                     width: 1248,
                     height: 702,
                 }],
@@ -141,6 +144,16 @@ fn next_review(view: &mut View, events: &Receiver<News>, cx: &mut Context<View>)
     }
 }
 
+fn dimensions(narrow: bool, wide: bool) -> (f32, f32) {
+    if wide {
+        (1690., 1390.)
+    } else if narrow {
+        (360., 760.)
+    } else {
+        (1040., 760.)
+    }
+}
+
 fn desktop(narrow: bool, wide: bool) -> (HeadlessAppContext, GpuiHost, WindowHandle<View>, Receiver<News>) {
     let mut cx = HeadlessAppContext::with_platform(
         current_platform(true).text_system(),
@@ -154,13 +167,7 @@ fn desktop(narrow: bool, wide: bool) -> (HeadlessAppContext, GpuiHost, WindowHan
             let chrome = GpuiChrome::new(app.backend_as::<GpuiBackend>().unwrap().clone());
             app.set_global(nd::chrome::Chrome(chrome));
             let store = dwerg_store::fake::store(Default::default());
-            let (width, height) = if wide {
-                (1690., 1390.)
-            } else if narrow {
-                (360., 760.)
-            } else {
-                (1040., 760.)
-            };
+            let (width, height) = dimensions(narrow, wide);
             opened = Some(open_at(app, store, width, height));
         })
     });
@@ -179,10 +186,26 @@ fn desktop(narrow: bool, wide: bool) -> (HeadlessAppContext, GpuiHost, WindowHan
     (cx, host, window, news)
 }
 
-fn render(out: &Path, narrow: bool, wide: bool, preview: &Path) {
+fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, preview: &Path) {
     let (mut cx, host, window, news) = desktop(narrow, wide);
     let News::Loaded(initial) = news.recv_blocking().unwrap() else { unreachable!() };
-    let catalog = local_pictures(&initial, preview);
+    let catalog = local_pictures(&initial, pictures, preview);
+    let front = front_page(&catalog, pictures);
+    let (width, height) = dimensions(narrow, wide);
+    let mut layout = layout::Layout::new(width, height);
+    layout.width = (width - 2. * layout.margin).min(1280.);
+    let (_, width, height) = layout.preview();
+    for app in &front {
+        if let Some(shot) = app.screenshots.first()
+            && let Some(source) = shot.at_least((width * 2.) as u32)
+        {
+            let (w, h) = layout::picture_size(source, width, height);
+            Pictures::decode(&source.url, w, h, 2.);
+        }
+        if let Some(Artwork::Web(url)) = &app.icon {
+            Pictures::decode(url, 72., 72., 2.);
+        }
+    }
     let direct = dwerg_store::fake::store(Default::default());
     let (spec, engine) = support::recorded(catalog.clone());
     *engine.entry.lock().unwrap() = Some(dwerg_store::SpecEntry {
@@ -226,8 +249,7 @@ fn render(out: &Path, narrow: bool, wide: bool, preview: &Path) {
                             packages: vec!["firefox".into(), "inkscape".into()],
                             trending: vec!["org.kde.optiimage".into(), "org.gnome.TwentyFortyEight".into()],
                         };
-                        view.picks =
-                            std::cell::OnceCell::from(picks::Picks::new(&front_page(&catalog), &rankings, 20817));
+                        view.picks = std::cell::OnceCell::from(picks::Picks::new(&front, &rankings, 20817));
                     }
                     view.loading = false;
                     view.fetching = false;
@@ -710,9 +732,11 @@ fn pictures() {
     // llvmpipe rounds differently at different vector widths. Cargo can run other
     // tests on sibling threads, so set the environment only on the rendering process.
     if std::env::var("LP_NATIVE_VECTOR_WIDTH").as_deref() != Ok("128") {
+        let data = tempfile::tempdir().unwrap();
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "film::pictures", "--nocapture"])
             .env("LP_NATIVE_VECTOR_WIDTH", "128")
+            .env("ND_APP_DATA_DIR", data.path())
             .status()
             .unwrap();
         assert!(status.success(), "store picture process exited with {status}");
@@ -727,9 +751,10 @@ fn pictures() {
     let fixtures = tempfile::tempdir().unwrap();
     let preview = fixtures.path().join("caldera-light.png");
     ::image::open("tests/pictures/caldera-light.webp").unwrap().thumbnail_exact(1024, 640).save(&preview).unwrap();
-    render(photos.path(), false, false, &preview);
-    render(photos.path(), false, true, &preview);
-    render(photos.path(), true, false, &preview);
+    let pictures = Pictures::serve();
+    render(photos.path(), false, false, &pictures, &preview);
+    render(photos.path(), false, true, &pictures, &preview);
+    render(photos.path(), true, false, &pictures, &preview);
 
     let files = std::fs::read_dir(photos.path()).unwrap().map(|f| f.unwrap().path()).collect::<Vec<_>>();
     let selected = std::env::var("STORE_SHOTS_ONLY").ok();

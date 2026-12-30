@@ -17,6 +17,19 @@ impl Layout {
         let margin = if narrow { 16. } else { 32. };
         Self { narrow, height, width: (viewport - margin * 2.).clamp(0., 896.), margin }
     }
+    pub fn featured_height(self) -> f32 {
+        if self.narrow { 372. } else { (self.width * 0.30).clamp(256., 364.) }
+    }
+
+    pub fn preview(self) -> (f32, f32, f32) {
+        let padding = if self.narrow { 16. } else { 28. };
+        let available = self.width - 2. * padding - 8.;
+        if self.narrow {
+            (padding, available, 176.)
+        } else {
+            (padding, available * 0.54, self.featured_height() - 8. - 2. * padding)
+        }
+    }
 }
 
 pub(crate) fn page(scroll: Div, layout: Layout, content: impl IntoElement, restore: Option<f32>, cx: &App) -> Div {
@@ -154,17 +167,30 @@ pub(crate) fn app_label(app: &Entry, large: bool, fallback_icon: bool, cx: &App)
     h_flex().items_center().gap(px(14.)).children(art).child(words)
 }
 
-pub(crate) fn picture(shot: &Screenshot, name: &str, width: f32, height: f32) -> Option<nd::components::Image> {
-    let source = shot.at_least((width * 2.) as u32)?;
-    let alt = shot.caption.clone().unwrap_or_else(|| format!("{name} screenshot"));
-    // Both sides must be definite or GPUI uses the picture's natural aspect for the placeholder.
-    let (w, h) = if source.width > 0 && source.height > 0 {
+pub(crate) fn picture_size(source: &dwerg_store::Image, width: f32, height: f32) -> (f32, f32) {
+    if source.width > 0 && source.height > 0 {
         let aspect = source.width as f32 / source.height as f32;
         (width.min(height * aspect), height.min(width / aspect))
     } else {
         (width, height)
-    };
-    Some(image(source.url.clone()).alt(alt).still().contain().w(px(w)).h(px(h)).flex_none().rounded(px(10.)))
+    }
+}
+
+pub(crate) fn picture(shot: &Screenshot, name: &str, width: f32, height: f32) -> Option<nd::components::Image> {
+    let source = shot.at_least((width * 2.) as u32)?;
+    let alt = shot.caption.clone().unwrap_or_else(|| format!("{name} screenshot"));
+    // Both sides must be definite or GPUI uses the picture's natural aspect for the placeholder.
+    let (w, h) = picture_size(source, width, height);
+    Some(
+        image(ImageSource::url(source.url.clone()))
+            .alt(alt)
+            .still()
+            .contain()
+            .w(px(w))
+            .h(px(h))
+            .flex_none()
+            .rounded(px(10.)),
+    )
 }
 
 pub(crate) fn paragraphs(blocks: &[Block]) -> Div {

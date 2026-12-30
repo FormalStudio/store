@@ -30,10 +30,8 @@ impl View {
         self.link(open.tooltip(format!("View {}", app.name)), Page::App(app.id.clone()), cx)
     }
 
-    fn slide(&self, app: &Entry, layout: Layout, height: f32, cx: &Context<Self>) -> Div {
-        let padding = if layout.narrow { 16. } else { 28. };
-        let available = layout.width - 2. * padding - 8.;
-        let (width, height) = if layout.narrow { (available, 176.) } else { (available * 0.54, height - 2. * padding) };
+    fn slide(&self, app: &Entry, layout: Layout, cx: &Context<Self>) -> Div {
+        let (padding, width, height) = layout.preview();
         let info = v_flex()
             .gap(px(18.))
             .justify_center()
@@ -67,11 +65,9 @@ impl View {
     }
 
     fn highlights(&self, picks: &Picks, layout: Layout, cx: &Context<Self>) -> Div {
-        let height = if layout.narrow { 372. } else { (layout.width * 0.30).clamp(256., 364.) };
-        let slides = picks
-            .featured
-            .iter()
-            .map(|app| div().size_full().p(px(4.)).child(self.slide(app, layout, height - 8., cx).h_full()));
+        let height = layout.featured_height();
+        let slides =
+            picks.featured.iter().map(|app| div().size_full().p(px(4.)).child(self.slide(app, layout, cx).h_full()));
         section("Featured").child(
             carousel("featured", &picks.banner)
                 .label("Featured apps")
