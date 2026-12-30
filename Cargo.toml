@@ -23,7 +23,6 @@ nd-theme = { git = "https://github.com/FormalStudio/NativeDesktop", rev = "f31ae
 fspec-gate = { git = "https://github.com/FormalStudio/formalspec", rev = "75429a131ff8508202c7128355bb5cb2c1f85d17" }
 
 chrono = { version = "0.4", default-features = false, features = ["std"] }
-configparser = "3"
 spdx = "0.13"
 async-channel = "2"
 async-io = "2"

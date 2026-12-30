@@ -358,23 +358,75 @@ pub enum Permission {
         /// Whether writes are forbidden.
         read_only: bool,
     },
+    /// A grant that the Store has no words for, by Flatpak's name.
+    Other(String),
 }
 
-fn permissions(metadata: String) -> Option<Vec<Permission>> {
+/// The groups of a key file, read as GLib does for Flatpak: a line that GLib refuses makes the whole file unreadable.
+fn key_file(text: &str) -> Option<HashMap<&str, BTreeMap<&str, &str>>> {
+    let space = |c: char| c.is_ascii_whitespace() || c == '\x0b';
+    let mut groups = HashMap::<_, BTreeMap<_, _>>::new();
+    let mut group = None;
+    for line in text.lines().map(|line| line.trim_start_matches(space)) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let header = line.strip_prefix('[').and_then(|line| line.split_once(']'));
+        if let Some((name, _)) = header.filter(|(_, rest)| rest.trim_matches([' ', '\t']).is_empty()) {
+            groups.entry(name).or_default();
+            group = Some(name);
+            continue;
+        }
+        let (key, value) = line.split_once('=').filter(|(key, _)| !key.is_empty())?;
+        groups.get_mut(group?)?.insert(key.trim_end_matches(space), value.trim_start_matches(space));
+    }
+    Some(groups)
+}
+
+/// The items of a list in a key file.
+fn items(value: &str) -> Option<Vec<String>> {
+    let mut items = vec![String::new()];
+    let mut letters = value.chars();
+    while let Some(letter) = letters.next() {
+        let letter = match letter {
+            ';' => {
+                items.push(String::new());
+                continue;
+            }
+            '\\' => match letters.next()? {
+                's' => ' ',
+                'n' => '\n',
+                't' => '\t',
+                'r' => '\r',
+                it @ ('\\' | ';') => it,
+                _ => return None,
+            },
+            it => it,
+        };
+        items.last_mut()?.push(letter);
+    }
+    items.retain(|item| !item.is_empty());
+    Some(items)
+}
+
+fn permissions(metadata: &str) -> Option<Vec<Permission>> {
     use Permission::*;
-    let mut ini = configparser::ini::Ini::new_cs();
-    ini.set_comment_symbols(&['#']);
-    let sections = ini.read(metadata).ok()?;
+    let sections = key_file(metadata)?;
     if !["Application", "Context", "System Bus Policy", "Session Bus Policy"]
         .iter()
         .any(|key| sections.contains_key(*key))
     {
         return None;
     }
-    let field = |key| ini.get("Context", key).unwrap_or_default();
+    let field = |key| {
+        let mut grants = items(sections.get("Context").and_then(|context| context.get(key)).unwrap_or(&""))?;
+        grants.retain(|grant| !grant.starts_with('!'));
+        Some(grants)
+    };
     let mut access = Vec::new();
-    for (column, entries) in [
-        ("shared", vec![("network", Network)]),
+    // The last column has what gives nothing outside of the sandbox but a window.
+    for (column, entries, plain) in [
+        ("shared", vec![("network", Network)], &["ipc"][..]),
         (
             "sockets",
             vec![
@@ -388,38 +440,51 @@ fn permissions(metadata: String) -> Option<Vec<Permission>> {
                 ("session-bus", SessionBus),
                 ("system-bus", SystemBus),
             ],
+            &["wayland", "inherit-wayland-socket"],
         ),
-        ("devices", vec![("all", Devices), ("dri", Graphics), ("input", Input), ("kvm", Kvm), ("usb", Usb)]),
-        ("features", vec![("bluetooth", Bluetooth)]),
+        ("devices", vec![("all", Devices), ("dri", Graphics), ("input", Input), ("kvm", Kvm), ("usb", Usb)], &[]),
+        ("features", vec![("bluetooth", Bluetooth)], &["multiarch", "per-app-dev-shm"]),
     ] {
-        let grants = field(column);
+        let grants = field(column)?;
+        // One with a condition, as `if:x11:!has-wayland`, is there on some machine.
+        let mut names = grants
+            .iter()
+            .map(|grant| grant.strip_prefix("if:").and_then(|it| it.split_once(':')).map_or(grant.as_str(), |it| it.0))
+            .collect::<Vec<_>>();
         for (key, permission) in entries {
-            if grants.split(';').any(|item| item == key) && !access.contains(&permission) {
+            if names.contains(&key) && !access.contains(&permission) {
                 access.push(permission);
+            }
+            names.retain(|name| *name != key);
+        }
+        for name in names.into_iter().filter(|name| !plain.contains(name)) {
+            let other = Other(name.to_owned());
+            if !access.contains(&other) {
+                access.push(other);
             }
         }
     }
-    for grant in field("filesystems").split(';').filter(|s| !s.is_empty() && !s.starts_with('!')) {
-        let (location, mode) = grant.rsplit_once(':').unwrap_or((grant, "rw"));
+    for grant in field("filesystems")? {
+        let (location, mode) = grant.rsplit_once(':').unwrap_or((&grant, "rw"));
         access.push(Files { location: location.to_owned(), read_only: mode == "ro" });
     }
     for (section, system) in [("Session Bus Policy", false), ("System Bus Policy", true)] {
         let Some(policy) = sections.get(section) else { continue };
-        let mut services = policy.iter().collect::<Vec<_>>();
-        services.sort_by_key(|(name, _)| *name);
-        for (name, value) in services {
-            let Some(mode @ ("talk" | "own")) = value.as_deref() else { continue };
-            if !system
-                && (name == "org.freedesktop.Flatpak"
-                    || name.strip_suffix(".*").is_some_and(|prefix| {
-                        "org.freedesktop.Flatpak".strip_prefix(prefix).is_some_and(|tail| tail.starts_with('.'))
-                    }))
-            {
+        for (&name, &mode) in policy {
+            match mode {
+                "talk" | "own" => {}
+                "none" | "see" => continue,
+                _ => return None,
+            }
+            // `org.example.*` is `org.example` as well.
+            let runs_commands = "org.freedesktop.Flatpak".strip_prefix(name.strip_suffix(".*").unwrap_or(name));
+            let is_wild = name.ends_with(".*");
+            if !system && runs_commands.is_some_and(|rest| rest.is_empty() || is_wild && rest.starts_with('.')) {
                 if !access.contains(&HostCommands) {
                     access.push(HostCommands);
                 }
             } else {
-                access.push(Service { system, name: name.clone(), own: mode == "own" });
+                access.push(Service { system, name: name.to_owned(), own: mode == "own" });
             }
         }
     }
@@ -610,7 +675,7 @@ impl Source for Flatpak {
         } else {
             env.ask("flatpak", &["remote-info", reach, "--cached", "--show-metadata", &remote.name, reference])
         };
-        metadata.ok().and_then(permissions)
+        metadata.ok().and_then(|metadata| permissions(&metadata))
     }
 
     fn support(&self, offer: &Offer, reach: Reach) -> Support {
@@ -781,6 +846,55 @@ mod tests {
             "",
         ] {
             assert!(!is_flathub("flathub", other), "{other}");
+        }
+    }
+
+    #[test]
+    fn no_grant_is_left_out_of_the_permissions() {
+        use Permission::*;
+        let files = |location: &str| Files { location: location.into(), read_only: false };
+        let other = |name: &str| Other(name.into());
+        for (metadata, access) in [
+            ("[Context]\nfilesystems=#;host;\n", vec![files("#"), files("host")]),
+            ("[Context]\nfilesystems=xdg-music; #;home\n", vec![files("xdg-music"), files(" #"), files("home")]),
+            ("[Context]\nfilesystems=/a\\;b;/c\\sd\n", vec![files("/a;b"), files("/c d")]),
+            ("[Context]\nsockets=x11;\nsockets:=cups;\n", vec![X11]),
+            ("[Context]\nsockets:=x\nsockets=session-bus;", vec![SessionBus]),
+            (
+                "# a\n\n  [Context] \n  devices = all\n[Other]\ndevices=kvm\n[Context]\nshared=network\n",
+                vec![Network, Devices],
+            ),
+            ("[Context]\nsockets=if:x11:!has-wayland;wayland;!cups;if:pcsc:a:b;\n", vec![X11, SmartCards]),
+            ("[Context]\ndevices=if:all:has-usb-portal;new;new;shm;\n", vec![Devices, other("new"), other("shm")]),
+            (
+                "[Context]\nshared=ipc;\nsockets=if:x11;\nfeatures=devel;multiarch;\n",
+                vec![other("if:x11"), other("devel")],
+            ),
+            ("[Context]\nshared=ipc;\nsockets=wayland;\n", vec![]),
+        ] {
+            assert_eq!(permissions(metadata), Some(access), "{metadata}");
+        }
+        for name in ["org.freedesktop.Flatpak", "org.freedesktop.Flatpak.*", "org.freedesktop.*", "org.*"] {
+            for mode in ["talk", "own"] {
+                let metadata = format!("[Session Bus Policy]\n{name}={mode}\n");
+                assert_eq!(permissions(&metadata), Some(vec![HostCommands]), "{metadata}");
+            }
+        }
+        for name in ["org.freedesktop.Flatpa.*", "org.freedesktop.FlatpakX.*", "org.freedesktop"] {
+            let service = Service { system: false, name: name.into(), own: false };
+            assert_eq!(permissions(&format!("[Session Bus Policy]\n{name}=talk\n")), Some(vec![service]));
+        }
+        for broken in [
+            "[Context]\nsockets\n",
+            "sockets=x11\n[Context]\n",
+            "[Context]\n=x11\n",
+            "[Context]\nsockets: x11\n",
+            "[Context]\nfilesystems=/a\\b\n",
+            "[Context]\nfilesystems=/a\\",
+            "[Session Bus Policy]\norg.example.A=talk # no\n",
+            "[Context] x\n",
+        ] {
+            assert_eq!(permissions(broken), None, "{broken}");
         }
     }
 

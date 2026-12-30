@@ -165,6 +165,7 @@ fn permission(item: &Permission) -> (Icon, String) {
         }
         SessionBus => (Icon::Share, "Talk to all services in your session and run commands outside the sandbox"),
         SystemBus => (Icon::Settings, "Talk directly to system services"),
+        Other(name) => return (Icon::Settings, format!("Other access: {name}")),
         Files { location, read_only } => {
             let (folder, child) = location.split_once('/').unwrap_or((location, ""));
             let place = match folder {

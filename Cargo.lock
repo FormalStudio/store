@@ -1136,12 +1136,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "configparser"
-version = "3.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40f747c3de33d741432bfc02fcdf4ab8f7cf790fac607621c0231a5e00716b61"
-
-[[package]]
 name = "console_error_panic_hook"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1720,7 +1714,6 @@ dependencies = [
  "async-channel",
  "async-io",
  "blocking",
- "configparser",
  "flate2",
  "fspec-gate",
  "futures-lite",
