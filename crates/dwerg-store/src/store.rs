@@ -237,6 +237,25 @@ impl Store {
         unblock(move || inner.load()).await
     }
 
+    /// Shows the local catalogue before fetching missing or stale lists. Custom stores stay local.
+    pub async fn startup(&self, local: impl FnOnce(Arc<Catalog>)) -> Arc<Catalog> {
+        let catalog = self.load().await;
+        if self.0.hardware.is_none() {
+            return catalog;
+        }
+        local(catalog.clone());
+        let inner = self.0.clone();
+        unblock(move || {
+            let (changed, failed) = inner.each(|source| source.refresh_catalogs().map(|fetched| vec![fetched]));
+            if failed.is_empty() && !changed.contains(&true) {
+                return catalog;
+            }
+            inner.read().unfetched = failed;
+            inner.load()
+        })
+        .await
+    }
+
     /// Has each source fetch its lists anew, and reads them.
     pub async fn refresh(&self) -> Arc<Catalog> {
         let inner = self.0.clone();
@@ -278,7 +297,8 @@ impl Store {
             let listings: Vec<_> =
                 inner.read().listings.iter().flat_map(|part| &part.what).cloned().chain(found).collect();
             let machine = inner.read_machine().0;
-            let catalog = Catalog::new(inner.info(), listings, &machine);
+            let catalog =
+                Catalog::on(inner.info(), listings, &machine, inner.hardware.as_ref().map(|h| h.environment.as_ref()));
             (with_offers(&catalog, catalog.search(&query), &ids), failed)
         })
         .await
@@ -827,7 +847,8 @@ impl Inner {
             let listings = read.listings.iter().flat_map(|part| &part.what).cloned().collect();
             (listings, read.machine.iter().flat_map(|part| &part.what).cloned().collect::<Vec<_>>())
         };
-        let mut catalog = Catalog::new(self.info(), listings, &machine);
+        let mut catalog =
+            Catalog::on(self.info(), listings, &machine, self.hardware.as_ref().map(|h| h.environment.as_ref()));
         if let Err(error) = self.engine().ready() {
             tracing::warn!("FormalSpec: {error}");
             catalog.failed.push(("FormalSpec".into(), error));

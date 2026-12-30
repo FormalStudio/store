@@ -53,16 +53,26 @@ What it says with `LC_ALL=C.UTF-8 --noconfirm --noprogressbar`, which is what th
 | Fact | Source |
 | --- | --- |
 | A distribution keeps catalogs in `/usr/share/swcatalog/xml` and pictures in `/usr/share/swcatalog/icons/<origin>/<size>` | <https://www.freedesktop.org/software/appstream/docs/chap-CatalogData.html> |
-| On Arch they are in the package `archlinux-appstream-data`, which nothing installs by itself. g815 did not have it | `pacman -Ql`, `pacman -Q` |
+| Store requires `archlinux-appstream-data` for the XML catalogues and JPEG XL icons. Without it pacman still lists packages. | [Arch files](https://archlinux.org/packages/extra/any/archlinux-appstream-data/files/), [CachyOS](https://packages.cachyos.org/package/extra/any/archlinux-appstream-data), [Arch Linux ARM](https://archlinuxarm.org/packages/any/archlinux-appstream-data) |
 | Its `extra.xml.gz` describes 1426 desktop apps, 166 add-ons and 13 console apps. All other packages have a name and one line | Counted in the file |
 | **Its pictures are JPEG XL** (`.jxl`), whatever the specification says of PNG | `ls` of the folder |
 | Flatpak keeps a catalog per remote in `<installation>/appstream/<remote>/<arch>/active`: `appstream.xml.gz`, often `appstream.xml` beside it, and `icons/<size>` with PNG files | g815, Flathub |
 | All files in it are dated 1970. Its age is that of the folder that `active` points to | `stat` |
 | Flathub's catalog is 52 MB of XML, so it is read as a stream and once per change | `stat` |
 | `<bundle type="flatpak">app/ID/ARCH/BRANCH</bundle>` says what to install | The catalog |
+| On a successful check with no new AppStream revision, Flatpak rewrites `.timestamp` beside `active` and leaves the catalogue intact. | [Flatpak's checkout code](https://github.com/flatpak/flatpak/blob/main/common/flatpak-dir.c#L5623) |
 | Flathub marks verified apps with `flathub::verification::verified` under `custom` | The catalog, <https://docs.flathub.org/docs/for-app-authors/verification> |
 | `content_rating type="oars-1.1"` holds one value per topic, from which an age follows | <https://hughsie.github.io/oars/>. The ages are the numbers of AppStream's table. The topic about homosexuality is left out on purpose: it is no reason to keep an app from anybody |
 | There are no stars or reviews in it | The specification. GNOME's ODRS has them, on a server of its own, which nobody has configured as a source on a machine |
+
+## Explore
+
+| Fact checked on 2026-12-30 | Source |
+| --- | --- |
+| Popular counts installs over 30 days. Trending measures growth over two weeks. Each answer has ordered `hits` with `app_id`. | [Collection routes](https://github.com/flathub-infra/website/blob/main/backend/app/routes/collection.py), [popular](https://flathub.org/api/v2/collection/popular?page=1&per_page=48), [trending](https://flathub.org/api/v2/collection/trending?page=1&per_page=48) |
+| The default period is the last complete month. The percentage is the share of voluntary reports that contain the package. The list includes libraries. | [pkgstats API](https://pkgstats.archlinux.de/api/doc), [first 5,000 packages](https://pkgstats.archlinux.de/api/packages?limit=5000) |
+
+The fixtures in `crates/dwerg-store/tests/collections` keep selected fields and rows from those answers.
 
 ## Flatpak
 

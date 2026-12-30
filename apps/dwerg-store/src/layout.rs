@@ -7,15 +7,39 @@ use crate::jpeg_xl;
 pub(crate) struct Layout {
     pub narrow: bool,
     pub width: f32,
+    pub height: f32,
     pub margin: f32,
 }
 
+#[test]
+fn horizontal_rows_reach_both_pane_edges_even_when_content_is_capped() {
+    for (width, cap, margin) in [(360., 1280., 16.), (1040., 1280., 32.), (1690., 1280., 205.), (1690., 1320., 185.)] {
+        let layout = Layout::new(width, 760., cap);
+        assert!((layout.margin - margin).abs() < f32::EPSILON);
+        assert!((layout.width + 2. * layout.margin - width).abs() < f32::EPSILON);
+    }
+}
+
 impl Layout {
-    pub fn new(viewport: f32, cap: f32) -> Self {
+    pub fn new(viewport: f32, height: f32, cap: f32) -> Self {
         let narrow = viewport < 660.;
         let margin = if narrow { 16. } else { 32. };
         let width = (viewport - margin * 2.).clamp(0., cap);
-        Self { narrow, width, margin: (viewport - width) / 2. }
+        Self { narrow, height, width, margin: (viewport - width) / 2. }
+    }
+
+    pub fn featured_height(self) -> f32 {
+        if self.narrow { 372. } else { (self.width * 0.30).clamp(256., 364.) }
+    }
+
+    pub fn preview(self) -> (f32, f32, f32) {
+        let padding = if self.narrow { 16. } else { 28. };
+        let available = self.width - 2. * padding - 8.;
+        if self.narrow {
+            (padding, available, 176.)
+        } else {
+            (padding, available * 0.54, self.featured_height() - 8. - 2. * padding)
+        }
     }
 }
 
@@ -50,6 +74,20 @@ pub(crate) fn page(scroll: Div, layout: Layout, content: impl IntoElement, resto
         .child(scroll.size_full().overflow_y_scroll().child(inside))
         .child(edge(true))
         .child(edge(false))
+}
+
+pub(crate) fn shelf_edges(content: impl IntoElement, margin: f32, cx: &App) -> Div {
+    let edge = |left: bool| {
+        let surface = cx.theme().surface.base;
+        let shade = gpui::linear_gradient(
+            if left { 90. } else { 270. },
+            gpui::linear_color_stop(surface, 0.),
+            gpui::linear_color_stop(surface.opacity(0.), 1.),
+        );
+        let band = div().absolute().top_0().bottom_0().w(px(14.)).bg(shade);
+        if left { band.left(px(-margin)) } else { band.right(px(-margin)) }
+    };
+    v_flex().relative().w_full().child(content).child(edge(true)).child(edge(false))
 }
 
 pub(crate) fn surface_box(cx: &App) -> Div {
@@ -97,13 +135,22 @@ pub(crate) fn note(line: impl Into<SharedString>, cx: &App) -> AnyElement {
     text(line).text_size(px(13.)).text_color(cx.theme().text.secondary).into_any_element()
 }
 
-pub(crate) fn artwork(app: &Entry, side: u32, cx: &App) -> AnyElement {
+fn app_image(app: &Entry, side: u32, fallback_icon: bool) -> Option<AnyElement> {
     let art = match &app.icon {
         Some(Artwork::File(path)) => Some(icon_file(path, side)),
         Some(Artwork::Web(url)) => Some(ImageSource::url(url.clone())),
+        Some(Artwork::Named(name)) if !fallback_icon => nd_icons::themed(name, side, 1).map(|p| icon_file(&p, side)),
         Some(Artwork::Named(name)) => nd_icons::app_icon(name, side, 1).map(|p| icon_file(&p, side)),
         None => None,
     };
+    let side = side as f32;
+    art.map(|source| image(source).still().contain().size(px(side)).flex_none().into_any_element())
+}
+
+pub(crate) fn artwork(app: &Entry, side: u32, cx: &App) -> AnyElement {
+    if let Some(art) = app_image(app, side, true) {
+        return art;
+    }
     let side = side as f32;
     let fallback = match app.categories.first().map(String::as_str) {
         Some("Network") => Icon::Globe,
@@ -111,20 +158,22 @@ pub(crate) fn artwork(app: &Entry, side: u32, cx: &App) -> AnyElement {
         Some("Graphics") => Icon::Image,
         _ => Icon::symbolic("package-x-generic-symbolic", Icon::Image),
     };
-    match art {
-        Some(source) => image(source).still().contain().size(px(side)).flex_none().into_any_element(),
-        None => h_flex()
-            .size(px(side))
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .child(icon(fallback, side * 0.8).text_color(cx.theme().accent))
-            .into_any_element(),
-    }
+    h_flex()
+        .size(px(side))
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .child(icon(fallback, side * 0.8).text_color(cx.theme().accent))
+        .into_any_element()
 }
 
 pub(crate) fn identity(app: &Entry, large: bool, cx: &App) -> Div {
-    let art = artwork(app, if large { 72 } else { 44 }, cx);
+    app_label(app, large, true, cx)
+}
+
+pub(crate) fn app_label(app: &Entry, large: bool, fallback_icon: bool, cx: &App) -> Div {
+    let side = if large { 72 } else { 44 };
+    let art = if fallback_icon { Some(artwork(app, side, cx)) } else { app_image(app, side, false) };
     let title = text(app.name.clone()).font_weight(FontWeight::BOLD).text_size(px(if large { 26. } else { 15. }));
     let words = v_flex()
         .min_w_0()
@@ -132,7 +181,7 @@ pub(crate) fn identity(app: &Entry, large: bool, cx: &App) -> Div {
         .gap(px(4.))
         .child(title)
         .when(!app.summary.is_empty(), |d| d.child(note(app.summary.clone(), cx)));
-    h_flex().items_center().gap(px(14.)).child(art).child(words)
+    h_flex().items_center().gap(px(14.)).children(art).child(words)
 }
 
 // A plain string can name a local file. Catalogue pictures are always fetched.
@@ -158,10 +207,6 @@ pub(crate) fn picture_size(source: &dwerg_store::Image, width: f32, height: f32)
     } else {
         (width, height)
     }
-}
-
-pub(crate) fn picture(shot: &Screenshot, name: &str, width: f32, height: f32) -> Option<nd::components::Image> {
-    picture_at(shot, name, width, height, 2.)
 }
 
 pub(crate) fn picture_at(

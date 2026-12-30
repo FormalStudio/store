@@ -162,7 +162,11 @@ impl Source for Distro {
         Ok(Inventory { on: packages.collect(), doubts, keeps: None })
     }
 
+    fn refresh_catalogs(&self) -> Result<bool, Error> {
+        self.alpm.refresh(true)
+    }
+
     fn refresh(&self) -> Result<(), Error> {
-        self.alpm.refresh()
+        self.alpm.refresh(false).map(drop)
     }
 }

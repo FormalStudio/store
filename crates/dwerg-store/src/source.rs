@@ -76,6 +76,11 @@ pub trait Source: Send + Sync {
         self.installed().map(|on| Inventory { on, ..Inventory::default() })
     }
 
+    /// Fetches missing or stale catalogues without asking about installed packages.
+    fn refresh_catalogs(&self) -> Result<bool, Error> {
+        Ok(false)
+    }
+
     /// Fetches what it lists anew, and what is newer than the machine.
     fn refresh(&self) -> Result<(), Error> {
         Ok(())
@@ -118,6 +123,10 @@ impl<T: Source + ?Sized> Source for std::sync::Arc<T> {
 
     fn inventory(&self) -> Result<Inventory, Error> {
         (**self).inventory()
+    }
+
+    fn refresh_catalogs(&self) -> Result<bool, Error> {
+        (**self).refresh_catalogs()
     }
 
     fn refresh(&self) -> Result<(), Error> {

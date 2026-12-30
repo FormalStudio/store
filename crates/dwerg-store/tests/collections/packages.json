@@ -1,0 +1,52 @@
+{
+  "packagePopularities": [
+    {
+      "name": "acl",
+      "samples": 33571,
+      "count": 33571,
+      "popularity": 100,
+      "startMonth": 202611,
+      "endMonth": 202611
+    },
+    {
+      "name": "firefox",
+      "samples": 33571,
+      "count": 23337,
+      "popularity": 69.52,
+      "startMonth": 202611,
+      "endMonth": 202611
+    },
+    {
+      "name": "gimp",
+      "samples": 33571,
+      "count": 16918,
+      "popularity": 50.39,
+      "startMonth": 202611,
+      "endMonth": 202611
+    },
+    {
+      "name": "inkscape",
+      "samples": 33571,
+      "count": 10894,
+      "popularity": 32.45,
+      "startMonth": 202611,
+      "endMonth": 202611
+    },
+    {
+      "name": "blender",
+      "samples": 33571,
+      "count": 6333,
+      "popularity": 18.86,
+      "startMonth": 202611,
+      "endMonth": 202611
+    },
+    {
+      "name": "supertuxkart",
+      "samples": 33571,
+      "count": 1708,
+      "popularity": 5.09,
+      "startMonth": 202611,
+      "endMonth": 202611
+    }
+  ]
+}

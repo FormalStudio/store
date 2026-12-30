@@ -4,3 +4,4 @@ pub(crate) mod alpm;
 pub(crate) mod aur;
 pub(crate) mod distro;
 pub(crate) mod flatpak;
+pub(crate) mod icons;

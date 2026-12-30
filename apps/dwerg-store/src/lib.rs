@@ -8,13 +8,14 @@ mod film;
 mod instance;
 mod jpeg_xl;
 mod layout;
+mod picks;
 mod review_input;
 mod settings;
 mod transaction;
 mod words;
 
 use async_channel::{Receiver, Sender};
-use dwerg_store::{App as Entry, AppId, Catalog, Error, Event, Offer, OfferId, Question, Store, Support};
+use dwerg_store::{App as Entry, AppId, Catalog, Error, Event, Offer, OfferId, Question, Rankings, Store, Support};
 use nd::prelude::*;
 use settings::Settings;
 use std::{
@@ -47,7 +48,9 @@ pub enum News {
     Removal(u64, String, Box<Offer>, Result<dwerg_store::Removal, Error>),
     File(u64, String, Result<bool, Error>),
     Created(u64, Result<(), Error>),
+    Local(Arc<Catalog>),
     Loaded(Arc<Catalog>),
+    Rankings(Rankings),
     Results(u64, Vec<Arc<Entry>>, Failures),
     Transaction(Event),
     Saved(u64, Result<(), Error>),
@@ -64,10 +67,13 @@ struct History {
 pub struct View {
     store: Store,
     catalog: Arc<Catalog>,
+    rankings: Rankings,
+    picks: std::cell::OnceCell<picks::Picks>,
     send: Sender<News>,
     searches: Sender<(u64, String, Store)>,
     revision: u64,
     loading: bool,
+    fetching: bool,
     searching: bool,
     query: String,
     results: Vec<Arc<Entry>>,
@@ -110,6 +116,20 @@ pub fn run() -> nd::Result<()> {
             }
         };
         cx.on_quit(move |_| drop(bus));
+        if std::env::var_os("DWERG_STORE_FAKE").is_none() {
+            let updates = send.clone();
+            thread::spawn(move || {
+                let machine = dwerg_store::Environment::of_process();
+                while !updates.is_closed() {
+                    Rankings::load(&machine, |lists| {
+                        let _ = updates.send_blocking(News::Rankings(lists));
+                    });
+                    let elapsed = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+                    thread::sleep(Duration::from_secs(86400 - elapsed.as_secs() % 86400));
+                    let _ = updates.send_blocking(News::Rankings(Rankings::default()));
+                }
+            });
+        }
         let window = start(cx, Store::open(), 1040., 760., send);
         follow(window.root().clone(), news);
     })
@@ -161,6 +181,8 @@ fn start(cx: &mut App, store: Store, width: f32, height: f32, send: Sender<News>
     built::bind_keys(cx);
     cx.bind_keys([
         KeyBinding::new("space", nd::actions::Confirm, Some("StoreChoice")),
+        KeyBinding::new("space", nd::actions::Confirm, Some("StoreLink")),
+        KeyBinding::new("enter", nd::actions::Confirm, Some("StoreLink")),
         KeyBinding::new("enter", NoticeAction, Some("StoreNotice")),
         KeyBinding::new("space", NoticeAction, Some("StoreNotice")),
         KeyBinding::new("enter", RefreshSources, Some("StoreRetry")),
@@ -191,10 +213,13 @@ fn start(cx: &mut App, store: Store, width: f32, height: f32, send: Sender<News>
         let mut view = View {
             store,
             catalog: Arc::default(),
+            rankings: Rankings::default(),
+            picks: Default::default(),
             send,
             searches,
             revision: 0,
             loading: false,
+            fetching: false,
             searching: false,
             query: String::new(),
             results: vec![],
@@ -238,15 +263,30 @@ fn start(cx: &mut App, store: Store, width: f32, height: f32, send: Sender<News>
 
 impl View {
     fn load(&mut self, refresh: bool) {
-        if self.loading || self.running.is_some() || self.checking_removal || self.settings.busy() {
+        if self.loading || self.fetching || self.running.is_some() || self.checking_removal || self.settings.busy() {
             return;
         }
         self.loading = true;
         let (store, send) = (self.store.clone(), self.send.clone());
         thread::spawn(move || {
-            let catalog = if refresh { async_io::block_on(store.refresh()) } else { async_io::block_on(store.load()) };
+            let catalog = if refresh {
+                async_io::block_on(store.refresh())
+            } else {
+                async_io::block_on(store.startup(|local| {
+                    let _ = send.send_blocking(News::Local(local));
+                }))
+            };
             let _ = send.send_blocking(News::Loaded(catalog));
         });
+    }
+
+    fn loaded(&mut self, catalog: Arc<Catalog>) {
+        self.loading = false;
+        if !Arc::ptr_eq(&self.catalog, &catalog) {
+            self.replace_catalog(catalog);
+            self.search();
+            self.check_actions();
+        }
     }
 
     fn search(&mut self) {
@@ -394,11 +434,17 @@ impl View {
             News::Created(id, result) if id == self.page_request => self.settings.created(result),
             News::Saved(id, result) => self.saved(id, result, cx),
             News::Removal(..) | News::File(..) | News::Created(..) => return,
+            News::Rankings(rankings) => {
+                self.rankings = rankings;
+                self.picks.take();
+            }
+            News::Local(catalog) => {
+                self.fetching = true;
+                self.loaded(catalog);
+            }
             News::Loaded(catalog) => {
-                self.replace_catalog(catalog);
-                self.loading = false;
-                self.search();
-                self.check_actions();
+                self.fetching = false;
+                self.loaded(catalog);
             }
             News::Results(id, found, failed) if id == self.revision => {
                 self.results = found;
@@ -537,8 +583,8 @@ impl View {
     }
 
     fn refresh_button(&self, cx: &Context<Self>) -> Button {
-        let busy = self.loading || self.running.is_some() || self.settings.busy();
-        button("refresh", "Check again").tab_stop(!busy).disabled(busy).on_click(cx.listener(
+        let busy = self.loading || self.fetching || self.running.is_some() || self.settings.busy();
+        button("refresh", "Check again").tab_stop(!busy).disabled(busy).key_context("StoreRetry").on_click(cx.listener(
             |this, _: &ClickEvent, _, cx| {
                 this.load(true);
                 cx.notify();
@@ -560,6 +606,9 @@ impl View {
         }
         if self.page == Page::Settings {
             return self.preferences(cx);
+        }
+        if self.page == Page::Explore {
+            return self.explore(layout, scale, cx);
         }
         if self.loading && self.catalog.apps().is_empty() {
             return status_page("Loading apps…").icon(Icon::Clock).into_any_element();
@@ -592,7 +641,7 @@ impl View {
             }
             Page::Installed | Page::Category(_) => self.filtered(&self.entries(), layout.narrow, cx),
             Page::Updates => self.updates(cx),
-            _ => self.explore(&self.entries(), layout, cx),
+            Page::Settings | Page::Explore => unreachable!(),
         }
     }
 
@@ -673,8 +722,12 @@ impl View {
 impl Render for View {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
-        let cap = if matches!(self.page, Page::App(_)) && !self.reviewing() { 1320. } else { 896. };
-        let layout = layout::Layout::new(viewport.width, cap);
+        let cap = match self.page {
+            Page::Explore if !self.reviewing() && self.question().is_none() => 1280.,
+            Page::App(_) if !self.reviewing() => 1320.,
+            _ => 896.,
+        };
+        let layout = layout::Layout::new(viewport.width, viewport.height, cap);
         self.show_question(window, cx);
         if let Some(id) = self.focus.take() {
             window.focus(id);
@@ -682,7 +735,7 @@ impl Render for View {
         let mut column = v_flex().size_full().bg(cx.theme().surface.base);
         if !self.reviewing() {
             column = column.children(self.activity(layout.narrow, cx));
-            if !self.catalog.apps().is_empty() {
+            if !(self.catalog.apps().is_empty() || self.page == Page::Explore && self.picks().empty()) {
                 let shown = self
                     .current()
                     .and_then(|app| self.selected_offer(app))
@@ -703,7 +756,7 @@ impl Render for View {
                             format!("Couldn’t read {name}. {}", transaction::reason(error)),
                         )
                     };
-                    let busy = self.loading || self.running.is_some() || self.settings.busy();
+                    let busy = self.loading || self.fetching || self.running.is_some() || self.settings.busy();
                     let retry = button("failed", "Try again").tab_stop(!busy).disabled(busy).dispatch(RefreshSources);
                     column = column.child(notice.strip(
                         "failed-title",

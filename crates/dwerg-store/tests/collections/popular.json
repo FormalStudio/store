@@ -1,0 +1,54 @@
+{
+  "hits": [
+    {
+      "app_id": "org.mozilla.firefox",
+      "installs_last_month": 206907,
+      "trending": 0.24658524303731183
+    },
+    {
+      "app_id": "org.vinegarhq.Sober",
+      "installs_last_month": 197163,
+      "trending": -0.1571996518628454
+    },
+    {
+      "app_id": "com.google.Chrome",
+      "installs_last_month": 163762,
+      "trending": -0.21585729574406348
+    },
+    {
+      "app_id": "com.discordapp.Discord",
+      "installs_last_month": 147382,
+      "trending": 0.0792060609430949
+    },
+    {
+      "app_id": "com.brave.Browser",
+      "installs_last_month": 146147,
+      "trending": -0.8323129940744551
+    },
+    {
+      "app_id": "com.usebottles.bottles",
+      "installs_last_month": 111945,
+      "trending": -2.465511786758321
+    },
+    {
+      "app_id": "io.github.kolunmi.Bazaar",
+      "installs_last_month": 108588,
+      "trending": 2.3034163830982517
+    },
+    {
+      "app_id": "com.spotify.Client",
+      "installs_last_month": 96971,
+      "trending": -0.4002161856358698
+    },
+    {
+      "app_id": "org.kicad.KiCad",
+      "installs_last_month": 92475,
+      "trending": 1.9945615030944113
+    },
+    {
+      "app_id": "org.videolan.VLC",
+      "installs_last_month": 91686,
+      "trending": -0.8612982083217982
+    }
+  ]
+}

@@ -40,13 +40,13 @@ fn installed_packages(app: &Entry) -> impl Iterator<Item = OnMachine> {
     })
 }
 
-fn with_related(pictures: &Pictures, app: Entry) -> Arc<Catalog> {
+fn catalogue(pictures: &Pictures, include: impl Fn(&str, &[String]) -> bool) -> Vec<Listing> {
     let mut entries = vec![];
     for line in include_str!("../pictures/catalogue/apps.tsv").lines() {
         let fields = line.split('\t').collect::<Vec<_>>();
         let [id, name, summary, developer, categories, license] = fields[..] else { panic!("{line}") };
         let categories: Vec<String> = categories.split(',').map(String::from).collect();
-        if app.id.0 == id || !categories.iter().any(|c| app.categories.contains(c)) {
+        if !include(id, &categories) {
             continue;
         }
         let offer = Offer {
@@ -79,6 +79,12 @@ fn with_related(pictures: &Pictures, app: Entry) -> Arc<Catalog> {
         };
         entries.push(Listing { app: other, aliases: vec![] });
     }
+    entries
+}
+
+fn with_related(pictures: &Pictures, app: Entry) -> Arc<Catalog> {
+    let mut entries =
+        catalogue(pictures, |id, categories| app.id.0 != id && categories.iter().any(|c| app.categories.contains(c)));
     let machine = installed_packages(&app).collect::<Vec<_>>();
     entries.push(Listing { app, aliases: vec![] });
     Arc::new(Catalog::new(vec![], entries, &machine))
@@ -133,6 +139,24 @@ fn local_pictures(catalog: &Catalog, pictures: &Pictures, previews: &Path) -> Ar
     Arc::new(Catalog::new(catalog.sources.clone(), entries, &machine))
 }
 
+fn front_page(catalog: &Catalog, game: &Entry, pictures: &Pictures) -> Vec<Arc<Entry>> {
+    let mut entries = catalog.apps().to_vec();
+    entries.push(Arc::new(game.clone()));
+    let more = catalogue(pictures, |id, _| {
+        matches!(
+            id,
+            "org.chromium.Chromium"
+                | "org.gnome.Epiphany"
+                | "org.mozilla.Thunderbird"
+                | "org.wesnoth.Wesnoth"
+                | "io.bassi.Amberol"
+                | "com.github.neithern.g4music"
+        )
+    });
+    entries.extend(more.into_iter().map(|listing| Arc::new(listing.app)));
+    entries
+}
+
 fn next_review(view: &mut View, events: &Receiver<News>, cx: &mut Context<View>) {
     let start = std::time::Instant::now();
     while !view.reviewing() {
@@ -142,6 +166,16 @@ fn next_review(view: &mut View, events: &Receiver<News>, cx: &mut Context<View>)
         } else {
             thread::sleep(Duration::from_millis(4));
         }
+    }
+}
+
+fn dimensions(narrow: bool, wide: bool) -> (f32, f32) {
+    if wide {
+        (1690., 1390.)
+    } else if narrow {
+        (360., 760.)
+    } else {
+        (1040., 760.)
     }
 }
 
@@ -159,13 +193,7 @@ fn desktop(narrow: bool, wide: bool) -> (HeadlessAppContext, GpuiHost, WindowHan
             let chrome = GpuiChrome::new(app.backend_as::<GpuiBackend>().unwrap().clone());
             app.set_global(nd::chrome::Chrome(chrome));
             let store = dwerg_store::fake::store(Default::default());
-            let (width, height) = if wide {
-                (1690., 1390.)
-            } else if narrow {
-                (360., 760.)
-            } else {
-                (1040., 760.)
-            };
+            let (width, height) = dimensions(narrow, wide);
             opened = Some(open_at(app, store, width, height));
         })
     });
@@ -239,6 +267,23 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, previews: &
     let (mut cx, host, window, news) = desktop(narrow, wide);
     let News::Loaded(initial) = news.recv_blocking().unwrap() else { unreachable!() };
     let catalog = local_pictures(&initial, pictures, previews);
+    let game = game(pictures);
+    let front = front_page(&catalog, &game, pictures);
+    let (width, height) = dimensions(narrow, wide);
+    let layout = layout::Layout::new(width, height, 1280.);
+    let (_, width, height) = layout.preview();
+    for app in &front {
+        if let Some(shot) = app.screenshots.first()
+            && let Some(first) = shot.images.first()
+            && let Some(source) = shot.at_least((layout::picture_size(first, width, height).0 * 2.).ceil() as u32)
+        {
+            let (w, h) = layout::picture_size(source, width, height);
+            Pictures::decode(&source.url, w, h, 2.);
+        }
+        if let Some(Artwork::Web(url)) = &app.icon {
+            Pictures::decode(url, 72., 72., 2.);
+        }
+    }
     let direct = dwerg_store::fake::store(Default::default());
     let (spec, engine) = support::recorded(catalog.clone());
     *engine.entry.lock().unwrap() = Some(dwerg_store::SpecEntry {
@@ -278,7 +323,22 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, previews: &
                     view.running = None;
                     view.store = direct.clone();
                     view.catalog = catalog.clone();
+                    view.picks.take();
+                    if matches!(name, "explore" | "explore-next" | "back" | "partial-offline" | "focused-retry") {
+                        let rankings = Rankings {
+                            flathub: vec!["flathub".into()],
+                            popular: vec![
+                                "org.mozilla.firefox".into(),
+                                "com.spotify.Client".into(),
+                                "org.chromium.Chromium".into(),
+                            ],
+                            packages: vec!["firefox".into(), "inkscape".into()],
+                            trending: vec!["org.gnome.Epiphany".into(), "org.mozilla.Thunderbird".into()],
+                        };
+                        view.picks = std::cell::OnceCell::from(picks::Picks::new(&front, &rankings, 20817));
+                    }
                     view.loading = false;
+                    view.fetching = false;
                     view.dismiss();
                     view.settings = Settings::new(&view.store);
                     view.show(Page::Explore, cx);
@@ -394,6 +454,20 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, previews: &
                 cx.advance_clock(Duration::from_millis(250));
                 cx.update_window(handle, |_, window, _| window.refresh()).unwrap();
                 settle(&mut cx);
+            }
+            if name == "explore-next" && suffix == "light" {
+                cx.update(|cx| {
+                    host.update(cx, |app| {
+                        let dot = app.node_with_id(window.id(), "featured-page-1").unwrap().0;
+                        app.perform(dot, &nd::test::SemanticAction::Click).unwrap();
+                    });
+                });
+                settle(&mut cx);
+                cx.update(|cx| {
+                    host.update(cx, |app| {
+                        assert_eq!(window.root().read(app).picks().banner.current_page(), 1);
+                    });
+                });
             }
             if name == "back" && suffix == "light" {
                 let last = catalog.apps().iter().find(|app| app.name == "SuperTuxKart").unwrap();
@@ -559,7 +633,7 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, previews: &
         }
     };
     print("game", &|v, cx| {
-        let game = game(pictures);
+        let game = game.clone();
         let width = if wide {
             1320.
         } else if narrow {
@@ -584,11 +658,24 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, previews: &
         use dwerg_store::Permission::*;
         v.details.access.insert(offer, Some(vec![Network, Audio, X11, Graphics]));
     });
+    let details = |view: &mut View, cx: &mut Context<View>| view.show(Page::App(id.clone()), cx);
+    print("explore", &|_, _| {});
+    for name in ["first-start", "catalogue-offline", "missing-metadata"] {
+        print(name, &|view, _| {
+            let machine = catalog.installed().flat_map(|app| installed_packages(app)).collect::<Vec<_>>();
+            let mut local = Catalog::new(catalog.sources.clone(), vec![], &machine);
+            local.missing_appstream = true;
+            view.fetching = name == "first-start";
+            if name == "catalogue-offline" {
+                local.failed.push(("Flathub".into(), Error::Offline("No network".into())));
+            }
+            view.catalog = Arc::new(local);
+        });
+    }
     if wide {
         return;
     }
-    let details = |view: &mut View, cx: &mut Context<View>| view.show(Page::App(id.clone()), cx);
-    print("explore", &|_, _| {});
+    print("explore-next", &|_, _| {});
     print("back", &|_, _| {});
     print("app", &details);
     for (name, support, index) in [
@@ -919,6 +1006,11 @@ fn pictures() {
     } else {
         assert!(files.len() >= 154, "only {} pictures", files.len());
         vec![
+            "explore",
+            "explore-next",
+            "first-start",
+            "catalogue-offline",
+            "missing-metadata",
             "game",
             "updates",
             "partial-offline",
@@ -946,13 +1038,21 @@ fn pictures() {
     for name in required {
         for scheme in ["light", "dark"] {
             if name == "game" {
-                for position in ["", "-middle", "-end"] {
+                for position in ["-middle", "-end"] {
                     for size in ["", "-narrow", "-wide"] {
                         assert!(photos.path().join(format!("game{position}{size}-{scheme}.png")).is_file());
                     }
                 }
             }
-            for width in ["", "-narrow"] {
+            let widths =
+                if matches!(name, "game" | "explore" | "first-start" | "catalogue-offline" | "missing-metadata") {
+                    &["", "-narrow", "-wide"][..]
+                } else if matches!(name, "offline" | "error" | "loading" | "empty") {
+                    &[""][..]
+                } else {
+                    &["", "-narrow"][..]
+                };
+            for width in widths {
                 let file = photos.path().join(format!("{name}{width}-{scheme}.png"));
                 assert!(file.is_file(), "missing {}", file.display());
             }

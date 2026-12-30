@@ -181,8 +181,11 @@ fn explore_category_details_and_sources(cx: &mut TestApp) {
     let mut store = StoreWindow::new(cx, false);
     store.check_names();
     assert!(store.text().contains("Featured"));
-    store.click("feature");
+    assert!(!store.text().contains("Boxes") && !store.text().contains("Firefox"));
+    store.key("category-Utility", "enter");
+    store.key("app-org.gnome.Boxes", "space");
     store.node("remove");
+    store.act(&Back);
     store.act(&Back);
     store.click("category-Graphics");
     assert!(!store.text().contains("Firefox"));
@@ -233,7 +236,7 @@ fn search_replaces_older_answers_and_remembers_the_query(cx: &mut TestApp) {
     store.check_names();
     assert!(!store.node("formal").enabled);
     store.act(&Back);
-    store.node("feature");
+    assert!(store.text().contains("Featured"));
 }
 
 #[nd::test]
@@ -291,12 +294,12 @@ fn failure_offline_and_empty_catalogue_have_a_way_out(cx: &mut TestApp) {
     let mut catalog = Catalog::default();
     catalog.failed.push(("Flathub".into(), Error::Offline("No connection".into())));
     store.hear(News::Loaded(Arc::new(catalog)));
-    assert!(store.text().contains("offline"));
+    assert!(store.node("status:Couldn’t fetch the app catalogue").value.unwrap().contains("offline"));
     store.hear(News::Loaded(Arc::default()));
     assert!(store.text().contains("No apps"));
     store.click("refresh");
     store.wait(|n| matches!(n, News::Loaded(_)));
-    store.node("feature");
+    assert!(store.text().contains("Featured"));
 }
 
 mod support;
@@ -318,7 +321,7 @@ fn unavailable_source_keeps_the_other_results_and_can_retry(cx: &mut TestApp) {
     store.wait(|n| matches!(n, News::Loaded(_)));
     assert!(!store.text().contains("offline"));
     store.act(&Back);
-    store.node("feature");
+    assert!(store.text().contains("Featured"));
 }
 
 #[nd::test]
@@ -396,6 +399,7 @@ fn destination_and_undo() {
     assert!(!store.node("install").enabled);
     assert!(spec.calls.lock().unwrap().is_empty());
     store.act(&Back);
+    store.click("category-Network");
     store.click("app-org.mozilla.firefox");
     store.click("remove");
     store.wait(|n| matches!(n, News::Removal(..)));
@@ -403,10 +407,13 @@ fn destination_and_undo() {
     assert!(store.text().contains("Your spec stays unchanged."));
     store.click("notice");
     store.act(&Back);
-    store.click("feature");
+    store.act(&Back);
+    store.click("category-Utility");
+    store.click("app-org.gnome.Boxes");
     assert!(store.remove(true).contains("commits"));
     store.finished();
     assert_eq!(spec.calls.lock().unwrap().pop().as_deref(), Some("remove org.gnome.Boxes"));
+    store.act(&Back);
     store.act(&Back);
     store.act(&Preferences);
     store.check_names();
@@ -694,7 +701,8 @@ fn offline_spec_refuses_installs_and_commits_removals_locally(cx: &mut TestApp) 
     assert!(store.text().contains("Try again") && !store.text().contains("Refresh"));
     assert!(spec.calls.lock().unwrap().is_empty());
     store.act(&Back);
-    store.click("feature");
+    store.click("category-Utility");
+    store.click("app-org.gnome.Boxes");
     store.remove(true);
     store.finished();
     let message = store.text();
@@ -704,6 +712,7 @@ fn offline_spec_refuses_installs_and_commits_removals_locally(cx: &mut TestApp) 
     );
     assert!(!message.contains("Try again") && !message.contains("Your spec stays unchanged."));
     *spec.install_error.lock().unwrap() = None;
+    store.act(&Back);
     store.act(&Back);
     store.click("app-org.inkscape.Inkscape");
     store.click("install");
@@ -1095,7 +1104,8 @@ fn broken_spec_explains_why_settings_and_install_are_disabled() {
 fn failed_removal_check_can_retry_and_unmanaged_removal_is_refused(cx: &mut TestApp) {
     let (mut store, engine) = recorded_window(cx, true);
     *engine.removal_result.lock().unwrap() = Some(Err(Error::Spec("Couldn’t read apps.star.".into())));
-    store.click("feature");
+    store.click("category-Utility");
+    store.click("app-org.gnome.Boxes");
     store.click("remove");
     store.wait(|n| matches!(n, News::Removal(..)));
     assert!(store.text().contains("Couldn’t check Boxes.") && store.text().contains("Try again"));
@@ -1174,13 +1184,16 @@ fn checking_creating_and_resolving_a_spec_file_can_fail(cx: &mut TestApp) {
 fn leaving_or_closing_during_a_removal_check_ignores_the_answer(cx: &mut TestApp) {
     let (mut store, engine) = recorded_window(cx, true);
     *engine.removal_result.lock().unwrap() = Some(Ok(dwerg_store::Removal::Unmanaged));
-    store.click("feature");
+    store.click("category-Utility");
+    store.click("app-org.gnome.Boxes");
     store.click("remove");
     store.act(&Back);
     store.wait(|n| matches!(n, News::Removal(..)));
-    store.node("feature");
+    store.act(&Back);
+    assert!(store.text().contains("Featured"));
     assert!(!store.text().contains("Can’t remove"));
-    store.click("feature");
+    store.click("category-Utility");
+    store.click("app-org.gnome.Boxes");
     store.click("remove");
     assert!(store.cx.request_close(store.window.id()));
     store.wait(|n| matches!(n, News::Removal(..)));
@@ -1272,7 +1285,7 @@ fn punctuation_in_an_app_name_stays_in_the_notice_title(cx: &mut TestApp) {
     let (window, news) = open(cx, backend);
     let mut store = StoreWindow { cx, window, news };
     store.wait(|n| matches!(n, News::Loaded(_)));
-    store.click("feature");
+    store.click("app-org.inkscape.Inkscape");
     store.click("install");
     store.finished();
     assert_eq!(store.node("notice-title").name.as_str(), "Installed Dr. Robotnik’s Ring Racers.");
@@ -1431,14 +1444,78 @@ fn a_non_text_input_is_identified_before_approval(cx: &mut TestApp) {
 }
 
 #[nd::test]
+fn repository_packages_without_a_catalogue_explain_what_to_install(cx: &mut TestApp) {
+    let mut store = StoreWindow::new(cx, false);
+    let source = async_io::block_on(fake::store(Behaviour::default()).load());
+    let package = source.get(&dwerg_store::AppId("package:linux".into())).unwrap();
+    let listing = dwerg_store::Listing { app: (**package).clone(), aliases: vec![] };
+    store.hear(News::Loaded(Arc::new(Catalog::new(source.sources.clone(), vec![listing], &[]))));
+    assert!(
+        store.node("status:Repository catalogue missing").value.unwrap().contains("Install archlinux-appstream-data")
+    );
+    store.check_names();
+    store.node("refresh");
+}
+
+#[nd::test]
+fn rankings_can_arrive_after_the_local_catalogue_and_go_away(cx: &mut TestApp) {
+    let mut store = StoreWindow::new(cx, false);
+    let initial = store.text();
+    assert!(!initial.contains("Popular"));
+    store.hear(News::Rankings(dwerg_store::Rankings {
+        packages: vec!["firefox".into(), "inkscape".into(), "supertuxkart".into()],
+        ..Default::default()
+    }));
+    assert!(store.text().contains("Popular"));
+    assert!(!store.text().contains("Firefox"));
+    store.check_names();
+    store.hear(News::Rankings(Default::default()));
+    assert_eq!(store.text(), initial);
+}
+
+#[nd::test]
+fn first_start_names_the_wait_and_a_failed_catalogue_can_be_retried(cx: &mut TestApp) {
+    let mut store = StoreWindow::new(cx, false);
+    let initial = async_io::block_on(fake::store(Behaviour::default()).load());
+    let machine = initial
+        .installed()
+        .map(|app| {
+            let offer = app.installed().unwrap();
+            dwerg_store::OnMachine {
+                id: offer.id.clone(),
+                installed: offer.installed.clone().unwrap(),
+                newer: None,
+                name: app.name.clone(),
+                summary: app.summary.clone(),
+                kind: app.kind,
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut local = Catalog::new(initial.sources.clone(), vec![], &machine);
+    store.hear(News::Local(Arc::new(local.clone())));
+    assert!(store.text().contains("Fetching app catalogues"));
+    assert!(!store.text().contains("Featured"));
+    local.failed.push(("Flathub".into(), Error::Offline("No network".into())));
+    store.hear(News::Loaded(Arc::new(local)));
+    assert!(store.text().contains("Couldn’t fetch the app catalogue"));
+    store.check_names();
+    store.key("refresh", "enter");
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    assert!(store.text().contains("Featured"));
+}
+
+#[nd::test]
 fn installed_and_upgradable_offers_have_different_actions(cx: &mut TestApp) {
     let mut store = StoreWindow::new(cx, false);
+    store.click("category-Network");
     store.click("app-org.mozilla.firefox");
     assert!(store.node("remove").enabled);
     assert!(store.node("see-updates").enabled);
     assert!(store.text().contains("151.0-1"));
     store.act(&Back);
-    store.click("feature");
+    store.act(&Back);
+    store.click("category-Utility");
+    store.click("app-org.gnome.Boxes");
     assert!(store.node("remove").enabled);
     assert!(nd::test::by_test_id(store.cx, store.window.id(), "see-updates").is_none());
     store.check_names();
@@ -1460,7 +1537,7 @@ fn gallery_and_disclosures_follow_the_catalogue() {
         let (window, news) = open(&mut cx, backend);
         let mut store = StoreWindow { cx: &mut cx, window, news };
         store.wait(|n| matches!(n, News::Loaded(_)));
-        store.click("feature");
+        store.click("app-org.inkscape.Inkscape");
         store.ready();
         assert!(store.node("install").enabled);
         assert!(nd::test::by_test_id(store.cx, store.window.id(), "screenshots-page-0").is_none());
@@ -1567,7 +1644,7 @@ fn the_source_menu_distinguishes_two_aur_packages(cx: &mut TestApp) {
     let (window, news) = open(cx, backend);
     let mut store = StoreWindow { cx, window, news };
     store.wait(|n| matches!(n, News::Loaded(_)));
-    store.click("feature");
+    store.click("app-com.spotify.Client");
     store.ready();
     for (index, package) in [(1, "spotify"), (2, "spotify-dev")] {
         store.emit("source", SelectChanged { index });
@@ -1588,7 +1665,7 @@ fn processor_support_follows_the_selected_source(cx: &mut TestApp) {
     let (window, news) = open(cx, backend);
     let mut store = StoreWindow { cx, window, news };
     store.wait(|n| matches!(n, News::Loaded(_)));
-    store.click("feature");
+    store.click("app-org.inkscape.Inkscape");
     store.ready();
     assert!(
         nd::test::tree(store.cx, store.window.id()).iter().any(|node| node.name == "Runs natively on Apple silicon.")
@@ -1626,7 +1703,7 @@ fn processor_support_shows_the_downloads_before_install(cx: &mut TestApp) {
     let (window, news) = open(cx, backend);
     let mut store = StoreWindow { cx, window, news };
     store.wait(|n| matches!(n, News::Loaded(_)));
-    store.click("feature");
+    store.click("app-org.inkscape.Inkscape");
     store.ready();
     assert!(!store.text().contains("graphics-provider"));
     store.emit("source", SelectChanged { index: 1 });
@@ -1711,7 +1788,7 @@ fn recheck_a_slow_aur_does_not_hold_up_the_flathub_build(cx: &mut TestApp) {
     let (window, news) = open(cx, backend);
     let mut store = StoreWindow { cx, window, news };
     store.wait(|n| matches!(n, News::Loaded(_)));
-    store.click("feature");
+    store.click("app-com.spotify.Client");
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(2) {
         if let Ok(news) = store.news.try_recv() {

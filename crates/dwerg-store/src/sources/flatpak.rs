@@ -42,12 +42,12 @@ struct Facts {
 }
 
 impl Remote {
-    fn id(&self) -> RemoteId {
+    pub(crate) fn id(&self) -> RemoteId {
         RemoteId::new(&*self.name, self.reach)
     }
 
     /// Whether it is Flathub itself, whose word on who makes an app counts. Any remote can have its name.
-    fn is_flathub(&self) -> bool {
+    pub(crate) fn is_flathub(&self) -> bool {
         let url = url::Url::parse(&self.url);
         url.is_ok_and(|url| url.scheme() == "https" && url.host_str() == Some("dl.flathub.org") && url.port().is_none())
     }
@@ -780,36 +780,60 @@ impl Source for Flatpak {
         Ok(Inventory { on: machine, doubts, keeps })
     }
 
+    fn refresh_catalogs(&self) -> Result<bool, Error> {
+        self.refresh_lists(true)
+    }
+
     fn refresh(&self) -> Result<(), Error> {
         self.hardware.refresh();
+        self.refresh_lists(false).map(drop)
+    }
+}
+
+impl Flatpak {
+    fn refresh_lists(&self, startup: bool) -> Result<bool, Error> {
+        let mut fetched = false;
         let mut failure = None;
         for remote in self.sources()? {
+            let machine = &self.hardware.environment;
             for arch in self.architectures() {
-                let age = self.catalog(&remote, arch).and_then(|folder| changed(&folder)?.elapsed().ok());
-                if age.is_none_or(|age| age > FRESH) {
-                    let arguments =
-                        ["update", "--appstream", option(remote.reach), &format!("--arch={arch}"), &remote.name];
-                    let result = self.hardware.environment.fetch("flatpak", &arguments);
-                    if arch == self.hardware.environment.arch {
-                        failure = result.err().or(failure);
-                    }
+                let native = arch == machine.arch;
+                if startup && !native {
+                    continue;
                 }
+                let age = self.catalog(&remote, arch).and_then(|folder| {
+                    if !folder.join("appstream.xml").is_file() && !folder.join("appstream.xml.gz").is_file() {
+                        return None;
+                    }
+                    // Flatpak rewrites only .timestamp when the remote has the same revision.
+                    let checked = changed(&folder.with_file_name(".timestamp"));
+                    changed(&folder).max(checked)?.elapsed().ok()
+                });
+                let arch = format!("--arch={arch}");
+                if age.is_none_or(|age| age > FRESH) {
+                    let arguments = ["update", "--appstream", option(remote.reach), &arch, &remote.name];
+                    if let Err(error) = machine.fetch("flatpak", &arguments)
+                        && native
+                    {
+                        failure = Some(error);
+                        if startup {
+                            continue;
+                        }
+                    }
+                } else if startup {
+                    continue;
+                }
+                fetched = true;
                 // Asking without the cache flag saves the remote summary for the catalog.
-                let arguments = [
-                    "remote-ls",
-                    option(remote.reach),
-                    "--app",
-                    &format!("--arch={arch}"),
-                    "--columns=application",
-                    &remote.name,
-                ];
-                let result = self.hardware.environment.fetch("flatpak", &arguments);
-                if arch == self.hardware.environment.arch {
+                let arguments =
+                    ["remote-ls", option(remote.reach), "--app", &arch, "--columns=application", &remote.name];
+                let result = machine.fetch("flatpak", &arguments);
+                if native {
                     failure = result.err().or(failure);
                 }
             }
         }
-        failure.map_or(Ok(()), Err)
+        failure.map_or(Ok(fetched), Err)
     }
 }
 
