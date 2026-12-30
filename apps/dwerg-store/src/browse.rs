@@ -68,14 +68,17 @@ impl View {
         let height = layout.featured_height();
         let slides =
             picks.featured.iter().map(|app| div().size_full().p(px(4.)).child(self.slide(app, layout, cx).h_full()));
-        section("Featured").child(
+        section("Featured").child(shelf_edges(
             carousel("featured", &picks.banner)
+                .bleed(layout.margin)
                 .label("Featured apps")
                 .height(height)
                 .looping(true)
                 .auto_advance(Duration::from_secs(8))
                 .children(slides),
-        )
+            layout.margin,
+            cx,
+        ))
     }
 
     fn tiles(&self, picks: &Picks, layout: Layout, cx: &Context<Self>) -> Div {

@@ -21,4 +21,4 @@
 - [x] Check small catalogues, first start and a filled page at normal and large window sizes in both colour schemes.
 - [x] Capture the real front page with repository and Flatpak metadata.
 - [ ] Verify the merged app page and Explore together on both architectures.
-- [ ] Let horizontal shelves and the featured carousel scroll to the pane edges at every width.
+- [x] Let horizontal shelves and the featured carousel scroll to the pane edges at every width.
