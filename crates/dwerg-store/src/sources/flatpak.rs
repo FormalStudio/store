@@ -677,7 +677,8 @@ impl Source for Flatpak {
         let metadata = if offer.installed.is_some() {
             env.ask("flatpak", &["info", reach, "--show-permissions", reference])
         } else {
-            env.ask("flatpak", &["remote-info", reach, "--cached", "--show-metadata", &remote.name, reference])
+            // With `--cached`, Flatpak 1.18 answers `--show-metadata` with an empty line and no error.
+            env.fetch("flatpak", &["remote-info", reach, "--show-metadata", &remote.name, reference])
         };
         metadata.ok().and_then(|metadata| permissions(&metadata))
     }

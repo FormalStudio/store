@@ -90,11 +90,12 @@ info)
   [ "$*" = "--system --show-permissions app/org.example.Paint/x86_64/stable" ] && cat "$M/paint-installed" ;;
 remote-info)
   if [ "$reach" = system ] && [ -f "$M/user-only" ]; then exit 1; fi
-  if [ "$*" = "--system --cached --show-metadata flathub app/org.example.Paint/x86_64/stable" ]; then
+  if [ -f "$M/paint-remote" ] && [ "$*" = "--system --show-metadata flathub app/org.example.Paint/x86_64/stable" ]; then
     cat "$M/paint-remote"
     exit
   fi
   case "$*" in
+  *--cached*--show-metadata*) echo ; exit ;;
   *--show-runtime*) cat "$M/runtime" ; exit ;;
   *--show-metadata*app/*) exit 0 ;;
   *--show-metadata*) cat "$M/extensions" ; exit ;;
