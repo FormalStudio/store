@@ -116,21 +116,21 @@ pub fn run() -> nd::Result<()> {
             }
         };
         cx.on_quit(move |_| drop(bus));
+        let store = Store::open();
         if std::env::var_os("DWERG_STORE_FAKE").is_none() {
+            let store = store.clone();
             let updates = send.clone();
             thread::spawn(move || {
-                let machine = dwerg_store::Environment::of_process();
                 while !updates.is_closed() {
-                    Rankings::load(&machine, |lists| {
+                    store.rankings(|lists| {
                         let _ = updates.send_blocking(News::Rankings(lists));
                     });
                     let elapsed = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
                     thread::sleep(Duration::from_secs(86400 - elapsed.as_secs() % 86400));
-                    let _ = updates.send_blocking(News::Rankings(Rankings::default()));
                 }
             });
         }
-        let window = start(cx, Store::open(), 1040., 760., send);
+        let window = start(cx, store, 1040., 760., send);
         follow(window.root().clone(), news);
     })
 }
@@ -270,7 +270,14 @@ impl View {
         let (store, send) = (self.store.clone(), self.send.clone());
         thread::spawn(move || {
             let catalog = if refresh {
-                async_io::block_on(store.refresh())
+                thread::scope(|scope| {
+                    scope.spawn(|| {
+                        store.rankings(|lists| {
+                            let _ = send.send_blocking(News::Rankings(lists));
+                        });
+                    });
+                    async_io::block_on(store.refresh())
+                })
             } else {
                 async_io::block_on(store.startup(|local| {
                     let _ = send.send_blocking(News::Local(local));
@@ -436,7 +443,12 @@ impl View {
             News::Removal(..) | News::File(..) | News::Created(..) => return,
             News::Rankings(rankings) => {
                 self.rankings = rankings;
-                self.picks.take();
+                if self.page != Page::Explore {
+                    self.picks.take();
+                } else if let Some(picks) = self.picks.get_mut() {
+                    picks.refresh_on_leave = true;
+                }
+                return;
             }
             News::Local(catalog) => {
                 self.fetching = true;
@@ -456,6 +468,12 @@ impl View {
             }
             News::Results(..) => return,
             News::Transaction(event) => {
+                if matches!(event, Event::Ended(Ok(())))
+                    && let Some(window) = cx.window_ids().next()
+                    && let Some(header) = cx.bounds_of(window, "app-header")
+                {
+                    self.details.header_size = Some(header.size);
+                }
                 self.transaction(event);
                 if self.running.is_none() {
                     self.check_actions();
@@ -479,6 +497,9 @@ impl View {
     }
 
     fn leave_page(&mut self) {
+        if self.picks.get().is_some_and(|picks| picks.refresh_on_leave) {
+            self.picks.take();
+        }
         self.page_request += 1;
         self.checking_removal = false;
         self.confirmation = None;
@@ -733,38 +754,33 @@ impl Render for View {
             window.focus(id);
         }
         let mut column = v_flex().size_full().bg(cx.theme().surface.base);
-        if !self.reviewing() {
-            column = column.children(self.activity(layout.narrow, cx));
-            if !(self.catalog.apps().is_empty() || self.page == Page::Explore && self.picks().empty()) {
-                let shown = self
-                    .current()
-                    .and_then(|app| self.selected_offer(app))
-                    .filter(|offer| offer.installed.is_none() && !self.recorded.contains(&offer.id))
-                    .and_then(|offer| self.refused.get(&offer.id));
-                let failed =
-                    self.failed.iter().chain(&self.catalog.failed).find(|(_, error)| {
-                        !matches!((error, shown), (Error::OldFormalSpec, Some(Error::OldFormalSpec)))
-                    });
-                if let Some((name, error)) = failed {
-                    let notice = if matches!(error, Error::OldFormalSpec) {
-                        Notice::new("FormalSpec", transaction::reason(error))
-                    } else if matches!(error, Error::Offline(_)) {
-                        Notice::new("You’re offline", format!("Couldn’t reach {name}."))
-                    } else {
-                        Notice::new(
-                            "Source unavailable",
-                            format!("Couldn’t read {name}. {}", transaction::reason(error)),
-                        )
-                    };
-                    let busy = self.loading || self.fetching || self.running.is_some() || self.settings.busy();
-                    let retry = button("failed", "Try again").tab_stop(!busy).disabled(busy).dispatch(RefreshSources);
-                    column = column.child(notice.strip(
-                        "failed-title",
-                        h_flex().key_context("StoreRetry").child(retry),
-                        layout.narrow,
-                        cx,
-                    ));
-                }
+        if !(self.reviewing() || self.catalog.apps().is_empty() || self.page == Page::Explore && self.picks().empty()) {
+            let shown = self
+                .current()
+                .and_then(|app| self.selected_offer(app))
+                .filter(|offer| offer.installed.is_none() && !self.recorded.contains(&offer.id))
+                .and_then(|offer| self.refused.get(&offer.id));
+            let failed = self
+                .failed
+                .iter()
+                .chain(&self.catalog.failed)
+                .find(|(_, error)| !matches!((error, shown), (Error::OldFormalSpec, Some(Error::OldFormalSpec))));
+            if let Some((name, error)) = failed {
+                let notice = if matches!(error, Error::OldFormalSpec) {
+                    Notice::new("FormalSpec", transaction::reason(error))
+                } else if matches!(error, Error::Offline(_)) {
+                    Notice::new("You’re offline", format!("Couldn’t reach {name}."))
+                } else {
+                    Notice::new("Source unavailable", format!("Couldn’t read {name}. {}", transaction::reason(error)))
+                };
+                let busy = self.loading || self.fetching || self.running.is_some() || self.settings.busy();
+                let retry = button("failed", "Try again").tab_stop(!busy).disabled(busy).dispatch(RefreshSources);
+                column = column.child(notice.strip(
+                    "failed-title",
+                    h_flex().key_context("StoreRetry").child(retry),
+                    layout.narrow,
+                    cx,
+                ));
             }
         }
         self.confirm_removal(window, cx);
@@ -804,6 +820,9 @@ impl Render for View {
                 restore,
                 cx,
             ));
+        }
+        if !self.reviewing() {
+            column = column.children(self.activity(layout.narrow, cx));
         }
         scaffold()
             .key_context("Store")

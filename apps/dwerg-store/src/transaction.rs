@@ -60,6 +60,7 @@ fn step(phase: Phase) -> &'static str {
         Phase::Installing => "Installing",
         Phase::Removing => "Removing",
         Phase::Recording => "Saving to FormalSpec",
+        Phase::Checking => "Checking installed apps",
     }
 }
 
@@ -336,7 +337,11 @@ impl View {
                             if !details.is_empty() {
                                 details.push(' ');
                             }
-                            details.push_str("Undo commits the removal.");
+                            details.push_str(if recorded {
+                                "Undo removes the entry from your spec."
+                            } else {
+                                "Undo removes the app and saves the change in your spec."
+                            });
                         }
                         Notice::new(title, details)
                     }
@@ -533,12 +538,29 @@ impl View {
             let verb = if active.stopping { "Cancelling" } else { phase.map_or("Preparing", |p| step(p.phase)) };
             let done = phase.and_then(|p| p.done).filter(|n| n.is_finite()).map(|d| d.clamp(0., 1.) as f32);
             let title = format!("{verb}  ·  {name}");
-            let mut words = v_flex().flex_1().min_w_0().gap(px(6.)).child(text(title.clone()));
-            if done.is_some() || !cx.reduce_motion() {
-                let meter = progress(done).id("progress").label(title.clone());
-                let percent = done.map(|value| text(format!("{:.0}%", value * 100.)).tabular_nums().text_size(px(13.)));
-                words = words.child(h_flex().gap(px(10.)).child(meter).children(percent));
-            }
+            let meter = if done.is_none() && cx.reduce_motion() {
+                // NativeDesktop animates an indeterminate bar even with reduced motion.
+                let look = nd_adwaita::Look::of(cx.theme());
+                h_flex()
+                    .id("progress")
+                    .role(Role::ProgressIndicator, title.clone())
+                    .h(look.progress_thickness)
+                    .w(look.slider_min_length)
+                    .justify_center()
+                    .rounded_full()
+                    .bg(look.track)
+                    .child(div().h_full().w(relative(look.indeterminate_segment)).rounded_full().bg(look.accent))
+                    .into_any_element()
+            } else {
+                progress(done).id("progress").label(title.clone()).into_any_element()
+            };
+            let percent = done.map(|value| text(format!("{:.0}%", value * 100.)).tabular_nums().text_size(px(13.)));
+            let words = v_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(6.))
+                .child(text(title.clone()))
+                .child(h_flex().min_h(px(18.)).items_center().gap(px(10.)).child(meter).children(percent));
             let can_cancel = !active.stopping && phase.is_some_and(|p| p.can_cancel);
             let cancel = button("cancel", "Cancel").tab_stop(can_cancel).disabled(!can_cancel).on_click(cx.listener(
                 |this, _: &ClickEvent, _, cx| {

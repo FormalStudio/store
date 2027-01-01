@@ -249,6 +249,20 @@ fn what_the_machine_has_counts_and_not_how_the_helper_ended() {
 }
 
 #[test]
+fn empty_installed_permissions_are_not_missing_remote_metadata() {
+    let machine = Machine::new();
+    let store = machine.store();
+    block_on(store.load());
+    let mut paint = offer(&store, &flathub("org.example.Paint"));
+    machine.write("paint-remote", b"\n");
+    assert_eq!(store.permissions(&paint), None);
+    paint.installed = Some(Installed { reach: Reach::Machine, ..Default::default() });
+    assert_eq!(store.permissions(&paint), None);
+    machine.write("paint-installed", b"\n");
+    assert_eq!(store.permissions(&paint), Some(vec![]));
+}
+
+#[test]
 fn flatpak_access_comes_from_the_selected_installation_and_version() {
     use dwerg_store::Permission::*;
     let machine = Machine::new();
@@ -1118,6 +1132,42 @@ fn an_undo_is_done_by_the_engine_that_did_the_change_or_not_at_all() {
 }
 
 #[test]
+fn only_measured_work_has_a_percentage() {
+    use dwerg_store::Event;
+    let machine = Machine::new();
+    let store = machine.store_with_spec();
+    block_on(store.load());
+    let mut lines = [
+        r#"{"done":1,"total":2,"unit":"resources"}"#,
+        r#"{"done":1,"total":2,"unit":"packages"}"#,
+        r#"{"done":1,"total":2}"#,
+        r#"{"done":1,"total":8,"unit":"bytes"}"#,
+        r#"{"done":24,"total":100,"unit":"percent"}"#,
+        r#"{"done":81,"total":100,"unit":"percent"}"#,
+        "null",
+    ]
+    .map(|share| operation(1, "running", "preparing", &format!(r#","progress":{share}"#)))
+    .to_vec();
+    lines.push(ended("succeeded", "applied"));
+    let fspec = machine.stream(lines);
+    let transaction = store.install(&offer(&store, &distro("btop")));
+    let mut shares = Vec::new();
+    loop {
+        match transaction.events().recv_blocking().unwrap() {
+            Event::Progress(p) if p.phase == Phase::Downloading => shares.push(p.done),
+            Event::Progress(_) => {}
+            Event::Question(..) => unreachable!(),
+            Event::Ended(result) => {
+                result.unwrap();
+                break;
+            }
+        }
+    }
+    fspec.join().unwrap();
+    assert_eq!(shares, [None, None, None, Some(0.125), Some(0.24), Some(0.81), None]);
+}
+
+#[test]
 fn with_a_spec_an_app_goes_into_it() {
     let machine = Machine::new();
     let store = machine.store_with_spec();
@@ -1139,7 +1189,7 @@ fn with_a_spec_an_app_goes_into_it() {
     fspec.join().unwrap();
     assert_eq!(told.result, Ok(()));
     assert_eq!((transaction.engine(), transaction.outcome()), (EngineKind::FormalSpec, Some(Outcome::Applied)));
-    let phases = [Phase::Preparing, Phase::Downloading, Phase::Installing, Phase::Recording];
+    let phases = [Phase::Preparing, Phase::Downloading, Phase::Installing, Phase::Recording, Phase::Checking];
     assert_eq!(told.phases, phases);
     assert_eq!(machine.changes(), ["fspec --spec M/spec/spec.star app install pacman:btop --detach"]);
 }

@@ -236,11 +236,23 @@ struct Ended {
     code: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 struct Share {
-    done: f64,
+    done: Option<f64>,
     total: f64,
+    unit: String,
+}
+
+impl Share {
+    fn fraction(&self) -> Option<f64> {
+        // Older fspec counts resources, even when one package accounts for the whole download.
+        if !matches!(self.unit.as_str(), "percent" | "bytes") || self.total <= 0. {
+            return None;
+        }
+        let done = self.done?;
+        (0. ..=self.total).contains(&done).then_some(done / self.total)
+    }
 }
 
 impl FormalSpec {
@@ -653,8 +665,7 @@ impl FormalSpec {
         arguments.push("--detach".into());
         let op = self.launch(job, &arguments)?;
         let operation = self.end_of(job, &folder, &op, |operation| {
-            let share = operation.progress.filter(|share| share.total > 0.);
-            let done = share.map(|share| (share.done / share.total).clamp(0., 1.));
+            let done = operation.progress.as_ref().and_then(Share::fraction);
             tell(phase(operation, removes), done, operation.item.clone(), operation.cancellable);
         });
         // It was begun, so that nobody hears of its end is no word on what it did.

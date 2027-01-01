@@ -62,6 +62,7 @@ pub(crate) fn processor_text(support: &Support, source: &SourceId) -> Option<&'s
 pub(crate) struct Details {
     pub(crate) access: HashMap<OfferId, Option<Vec<Permission>>>,
     pub(crate) enlarged: bool,
+    pub(crate) header_size: Option<nd::core::Size>,
     pub(crate) pictures: ShelfHandle,
     failed_pictures: Vec<usize>,
     developer: ShelfHandle,
@@ -243,11 +244,8 @@ pub(crate) fn slide_width(width: f32, count: usize, enlarged: bool) -> (f32, f32
     } else {
         0.24
     };
-    // Divide the gaps across equal slots without leaving a gap after the final picture.
-    let step = if peek == 0. { 0. } else { 14. / count as f32 };
-    let gap = step * (count.saturating_sub(1)) as f32;
-    let side = width * (1. - peek) - gap;
-    (peek, step, side)
+    let inset = if peek == 0. { 0. } else { 7. };
+    (peek, inset, width * (1. - peek) - 2. * inset)
 }
 
 impl View {
@@ -332,6 +330,7 @@ impl View {
                 .label("Source")
                 .selected(app.offers.iter().position(|o| o.id == offer.id).unwrap_or_default())
                 .on_change(cx.listener(|this, event: &SelectChanged, _, cx| {
+                    this.details.header_size = None;
                     this.source = this.current().and_then(|app| app.offers.get(event.index)).map(|o| o.id.clone());
                     cx.notify();
                 }));
@@ -597,8 +596,7 @@ impl View {
         let count = shots.len();
         let current = self.details.pictures.current_page().min(count.checked_sub(1)?);
         let enlarged = self.details.enlarged;
-        let (peek, step, side) = slide_width(width, count, enlarged);
-        let gap = step * (count - 1) as f32;
+        let (peek, inset, side) = slide_width(width, count, enlarged);
         let caption = shots[current].1.caption.clone();
         let aspect = shots
             .iter()
@@ -676,8 +674,7 @@ impl View {
                     frame.on_tap(cx.listener(move |this, _: &TapEvent, _, cx| open(this, cx)))
                 }
             };
-            let left = step * i as f32;
-            v_flex().size_full().pl(px(left)).pr(px(gap - left)).child(frame)
+            v_flex().size_full().px(px(inset)).child(frame)
         });
         let track = carousel(if enlarged { "viewer" } else { "screenshots" }, &self.details.pictures)
             .label(format!("{} screenshots", app.name))
@@ -691,13 +688,15 @@ impl View {
                 .flex_none()
                 .items_center()
                 .child(track)
-                .children(caption.map(|line| label(line).secondary().lines(1))),
+                .children(caption.map(|line| label(line).secondary().lines(1).w_full().text_center())),
         )
     }
 
     pub(crate) fn viewer(&self, app: &Entry, width: f32, height: f32, scale: f32, cx: &Context<Self>) -> Div {
         v_flex()
-            .size_full()
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .p(px(16.))
             .gap(px(12.))
             .items_center()
@@ -742,7 +741,10 @@ impl View {
         } else {
             h_flex().gap(px(20.)).items_center().child(identity.flex_1().min_w_0()).child(actions.max_w(relative(0.55)))
         };
-        let mut actions = v_flex().gap(px(12.)).w_full().child(line.w_full());
+        let mut actions = v_flex().id("app-header").gap(px(12.)).w_full().child(line.w_full());
+        if let Some(size) = self.details.header_size.filter(|size| (size.width - layout.width).abs() < 1.) {
+            actions = actions.min_h(px(size.height));
+        }
         let support = self.support.get(&offer.id).unwrap_or(&offer.support);
         let missing = support.graphics_package().filter(|_| self.refused.contains_key(&offer.id));
         if let Some(id) = missing
@@ -1002,7 +1004,10 @@ impl View {
             .children(chosen.and_then(|offer| {
                 let support = self.support.get(&offer.id).unwrap_or(&offer.support);
                 let pending = self.checking && !self.support.contains_key(&offer.id);
-                let processor = if pending && matches!(support, Support::Unknown | Support::Fex(_)) {
+                let installed_recipe = offer.id.source == SourceId::Aur && offer.installed.is_some();
+                let processor = if (pending && matches!(support, Support::Unknown | Support::Fex(_)))
+                    || (installed_recipe && matches!(support, Support::X86Only | Support::Unsupported))
+                {
                     None
                 } else if support.graphics_package().is_some() && self.refused.contains_key(&offer.id) {
                     processor_text(&Support::MissingGraphics, &offer.id.source)

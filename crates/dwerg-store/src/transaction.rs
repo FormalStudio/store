@@ -61,6 +61,8 @@ pub enum Phase {
     Removing,
     /// Writing it into the spec and publishing that.
     Recording,
+    /// Reading installed versions after a change.
+    Checking,
 }
 
 /// Which question an answer is to. No two questions have the same, whichever transactions they are of. The default one is that

@@ -675,12 +675,16 @@ impl Source for Flatpak {
         let reach = option(remote.reach);
         let env = &self.hardware.environment;
         let metadata = if offer.installed.is_some() {
-            env.ask("flatpak", &["info", reach, "--show-permissions", reference])
+            let grants = env.ask("flatpak", &["info", reach, "--show-permissions", reference]).ok()?;
+            if grants.trim().is_empty() {
+                return Some(Vec::new());
+            }
+            grants
         } else {
             // With `--cached`, Flatpak 1.18 answers `--show-metadata` with an empty line and no error.
-            env.fetch("flatpak", &["remote-info", reach, "--show-metadata", &remote.name, reference])
+            env.fetch("flatpak", &["remote-info", reach, "--show-metadata", &remote.name, reference]).ok()?
         };
-        metadata.ok().and_then(|metadata| permissions(&metadata))
+        permissions(&metadata)
     }
 
     fn support(&self, offer: &Offer, reach: Reach) -> Support {

@@ -388,6 +388,16 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, previews: &
                 "remove" | "undo" | "transaction-error" | "review" | "partial" | "stale" | "offline-install"
             ) && suffix == "light"
             {
+                let picture_y = |cx: &mut HeadlessAppContext| {
+                    cx.update(|cx| {
+                        host.update(cx, |app| {
+                            let picture = app.node_with_id(window.id(), "screenshots").unwrap().0;
+                            assert_ne!(app.focused(window.id()), Some(picture));
+                            app.bounds_of(window.id(), "picture-0").unwrap().origin.y
+                        })
+                    })
+                };
+                let before = (name == "undo").then(|| picture_y(&mut cx));
                 let (send, events) = async_channel::unbounded();
                 cx.update(|cx| {
                     host.update(cx, |app| {
@@ -402,6 +412,9 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, previews: &
                     })
                 });
                 settle(&mut cx);
+                if let Some(y) = before {
+                    assert_eq!(picture_y(&mut cx), y, "starting the install moved the picture");
+                }
                 cx.update(|cx| {
                     host.update(cx, |app| {
                         if name != "remove" {
@@ -419,14 +432,18 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, previews: &
                                 if name == "partial" {
                                     assert!(v.notice.as_ref().unwrap().details.contains("Updated Boxes."));
                                 }
-                                if name == "undo" {
-                                    v.show(Page::Installed, cx);
-                                }
                             });
                         }
                     })
                 });
                 settle(&mut cx);
+                if let Some(y) = before {
+                    assert_eq!(picture_y(&mut cx), y, "finishing the install moved the picture");
+                    cx.update(|cx| {
+                        host.update(cx, |app| window.root().update(app, |v, cx| v.show(Page::Installed, cx)))
+                    });
+                    settle(&mut cx);
+                }
             }
             if matches!(name, "review" | "non-text" | "built") && suffix == "light" {
                 cx.advance_clock(Duration::from_millis(500));
@@ -522,13 +539,14 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, previews: &
                 } else {
                     32
                 };
-                assert_eq!(frame.origin.x, margin as f32);
+                let center = frame.origin.x + frame.size.width / 2.;
+                assert!((center - capture.width() as f32 / 4.).abs() <= 1., "picture centre {center}");
                 let edges = |shot: &::image::RgbaImage| {
                     let picture = |x| (y - 48..y + 48).any(|row| shot.get_pixel(x, row) != capture.get_pixel(2, y));
                     let right = shot.width() - 1;
                     [picture(2), picture(2 * margin + 4), picture(right - 2 * margin - 4), picture(right - 2)]
                 };
-                assert_eq!(edges(&capture), [false, true, true, true], "first picture{size}");
+                assert_eq!(edges(&capture), [false, false, true, true], "first picture{size}");
                 for (position, request) in [
                     ("middle", ShelfScroll::Offset(frame.size.width * 0.4)),
                     ("end", ShelfScroll::Item(usize::MAX)),
@@ -545,14 +563,34 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, previews: &
                     settle(&mut cx);
                     if position != "start" {
                         let shot = cx.capture_screenshot(handle).unwrap();
-                        let expected = [true, true, true, position == "middle"];
+                        let expected = if position == "middle" { [true; 4] } else { [true, true, false, false] };
                         assert_eq!(edges(&shot), expected, "{position} picture{size}");
                         shot.save(out.join(format!("game-{position}{size}-{suffix}.png"))).unwrap();
                     }
                 }
             }
             if name == "game" && suffix == "dark" {
-                for control in ["picture-0", "viewer-page-1", "close-picture"] {
+                let controls = if wide {
+                    use gpui::PlatformInput::{MouseDown, MouseMove, MouseUp};
+                    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+                    let start = cx.update_window(handle, |_, window, _| window.mouse_position()).unwrap();
+                    let next = cx.update(|cx| host.update(cx, |app| app.bounds_of(window.id(), "shot-1").unwrap()));
+                    let position = gpui::point(px(1600.), px(next.origin.y + next.size.height / 4.));
+                    let button = MouseButton::Left;
+                    let modifiers = gpui::Modifiers::default();
+                    let click_count = 1;
+                    let down = MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
+                    let up = MouseUpEvent { button, position, modifiers, click_count };
+                    let back = MouseMoveEvent { position: start, pressed_button: None, modifiers };
+                    for event in [MouseDown(down), MouseUp(up), MouseMove(back)] {
+                        cx.update_window(handle, |_, window, cx| window.dispatch_event(event, cx)).unwrap();
+                        settle(&mut cx);
+                    }
+                    &["close-picture"][..]
+                } else {
+                    &["picture-0", "viewer-page-1", "close-picture"][..]
+                };
+                for control in controls {
                     cx.update(|cx| {
                         host.update(cx, |app| {
                             let node = app.node_with_id(window.id(), control).unwrap().0;
@@ -560,6 +598,7 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, previews: &
                         })
                     });
                     settle(&mut cx);
+                    cx.update(|cx| host.update(cx, |app| assert!(!app.focus_visible(window.id()))));
                 }
                 cx.update(|cx| {
                     host.update(cx, |app| {

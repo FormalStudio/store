@@ -443,7 +443,7 @@ fn destination_and_undo() {
     assert!(page.contains("user list laptop/ana in hosts/laptop/apps.star"), "{page}");
     store.click("install");
     store.finished();
-    assert!(store.text().contains("Undo commits"));
+    assert!(store.text().contains("Undo removes the app and saves the change in your spec."));
     store.check_names();
     store.key("notice", "enter");
     store.finished();
@@ -501,10 +501,11 @@ fn motion_only_animates_indeterminate_progress_when_allowed(cx: &mut TestApp) {
                 item: None,
                 can_cancel: true,
             })));
-            assert_eq!(
-                nd::test::by_test_id(store.cx, store.window.id(), "progress").is_some(),
-                !reduce || done.is_some()
-            );
+            let meter = store.node("progress");
+            let props = store.cx.backend().props(meter.id).unwrap();
+            let native = props.downcast_ref::<nd::components::ProgressProps>();
+            assert_eq!(native.is_some(), !reduce || done.is_some());
+            assert_eq!(native.and_then(|bar| bar.value), done.map(|value| value as f32));
             assert!(store.text().contains("Downloading"));
         }
     }
@@ -984,6 +985,7 @@ fn spec_outcomes_distinguish_waiting_for_apply_and_waiting_for_push(cx: &mut Tes
     store.click("install");
     store.finished();
     assert!(store.text().contains("Added Inkscape to the spec."));
+    assert!(store.text().contains("Undo removes the entry from your spec."));
     assert!(store.text().contains("An administrator needs to apply the change."));
     assert!(!store.text().contains("Installed Inkscape."));
     store.click("notice");
@@ -1458,7 +1460,25 @@ fn repository_packages_without_a_catalogue_explain_what_to_install(cx: &mut Test
 }
 
 #[nd::test]
-fn rankings_can_arrive_after_the_local_catalogue_and_go_away(cx: &mut TestApp) {
+fn retry_loads_rankings_after_an_offline_start(cx: &mut TestApp) {
+    use std::fs;
+    let root = tempfile::tempdir().unwrap();
+    let mut store = spec_window(cx, &root, "#!/bin/sh\nexit 1\n");
+    fs::create_dir_all(root.path().join("var/lib/pacman/local")).unwrap();
+    fs::create_dir_all(root.path().join("cache")).unwrap();
+    fs::write(
+        root.path().join("cache/packages.json"),
+        include_bytes!("../../../crates/dwerg-store/tests/collections/packages.json"),
+    )
+    .unwrap();
+    store.act(&dwerg_store_app::RefreshSources);
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    store.hear(News::Loaded(async_io::block_on(fake::store(Behaviour::default()).load())));
+    assert!(store.text().contains("Popular"));
+}
+
+#[nd::test]
+fn rankings_wait_until_the_next_visit_to_explore(cx: &mut TestApp) {
     let mut store = StoreWindow::new(cx, false);
     let initial = store.text();
     assert!(!initial.contains("Popular"));
@@ -1466,11 +1486,69 @@ fn rankings_can_arrive_after_the_local_catalogue_and_go_away(cx: &mut TestApp) {
         packages: vec!["firefox".into(), "inkscape".into(), "supertuxkart".into()],
         ..Default::default()
     }));
+    assert_eq!(store.text(), initial);
+    store.click("category-Graphics");
+    store.act(&Back);
     assert!(store.text().contains("Popular"));
     assert!(!store.text().contains("Firefox"));
     store.check_names();
+    let ranked = store.text();
     store.hear(News::Rankings(Default::default()));
-    assert_eq!(store.text(), initial);
+    assert_eq!(store.text(), ranked);
+}
+
+#[nd::test]
+fn installed_aur_apps_do_not_offer_build_advice(cx: &mut TestApp) {
+    use dwerg_store::{Installed, Listing, OnMachine, SourceId, Support};
+    let catalog = async_io::block_on(fake::store(Behaviour::default()).load());
+    let mut app = (**catalog.get(&dwerg_store::AppId("com.spotify.Client".into())).unwrap()).clone();
+    app.offers.retain(|offer| offer.id.source == SourceId::Aur);
+    app.offers[0].support = Support::Unsupported;
+    let installed = OnMachine {
+        id: app.offers[0].id.clone(),
+        installed: Installed::default(),
+        newer: None,
+        name: app.name.clone(),
+        summary: app.summary.clone(),
+        kind: app.kind,
+    };
+    let catalog = Catalog::new(vec![], vec![Listing { app, aliases: vec![] }], &[installed]);
+    let (backend, _) = support::recorded(Arc::new(catalog));
+    let (window, news) = open(cx, backend);
+    let mut store = StoreWindow { cx, window, news };
+    store.wait(|n| matches!(n, News::Loaded(_)));
+    store.click("category-AudioVideo");
+    store.click("app-com.spotify.Client");
+    store.node("remove");
+    assert!(!store.text().contains("Can’t build on this computer."));
+}
+
+#[nd::test]
+fn unmeasured_steps_keep_the_meter_without_a_number(cx: &mut TestApp) {
+    use dwerg_store::{Phase, Progress};
+    let (mut store, _) = recorded_window(cx, true);
+    store.click("app-org.inkscape.Inkscape");
+    store.click("install");
+    for (done, reduce) in [(Some(0.21), false), (Some(0.76), false), (None, false), (None, true)] {
+        store.cx.set_reduce_motion(reduce);
+        store.hear(News::Transaction(Event::Progress(Progress {
+            phase: Phase::Downloading,
+            offer: None,
+            done,
+            item: None,
+            can_cancel: false,
+        })));
+        let meter = store.node("progress");
+        assert_eq!(meter.role, Role::ProgressIndicator);
+        assert_eq!(meter.value, done.map(|value| format!("{:.0}%", value * 100.)));
+        match done {
+            Some(share) => assert!(store.text().contains(&format!("{:.0}%", share * 100.))),
+            None => assert!(!store.text().contains('%')),
+        }
+        assert!(!store.node("screenshots").focused);
+    }
+    store.finished();
+    assert!(!store.node("screenshots").focused);
 }
 
 #[nd::test]

@@ -12,8 +12,8 @@ use blocking::unblock;
 
 use crate::{
     App, AppId, Catalog, Change, Engine, EngineKind, Environment, Error, Icon, Installed, Inventory, Job, Listing,
-    Offer, OfferId, OnMachine, Outcome, Preferences, Reach, Record, Release, Removal, Scope, Source, SourceId,
-    SourceInfo, StoreEngine, StoreList, Support, Transaction,
+    Offer, OfferId, OnMachine, Outcome, Phase, Preferences, Progress, Rankings, Reach, Record, Release, Removal, Scope,
+    Source, SourceId, SourceInfo, StoreEngine, StoreList, Support, Transaction,
     engine::{
         Unavailable,
         direct::Direct,
@@ -254,6 +254,13 @@ impl Store {
             inner.load()
         })
         .await
+    }
+
+    /// Reads the public lists for the sources enabled on this machine. Custom stores stay local.
+    pub fn rankings(&self, publish: impl Fn(Rankings) + Sync) {
+        if let Some(hardware) = &self.0.hardware {
+            Rankings::load(&hardware.environment, publish);
+        }
     }
 
     /// Has each source fetch its lists anew, and reads them.
@@ -547,6 +554,9 @@ impl Store {
                 during.publish();
             });
             let result = work(&*engine, job, &before, undone.as_ref());
+            if kind == EngineKind::FormalSpec && job.has_begun() {
+                job.tell(Progress { offer: None, phase: Phase::Checking, done: None, item: None, can_cancel: false });
+            }
             let result = result.map_err(|error| in_names(error, &catalog, &offers));
             // How the machine is says more than how a program ended, which can have been cut off when it had done its work.
             let (after, unread_after) = inner.read_machine();

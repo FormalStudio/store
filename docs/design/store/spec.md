@@ -56,7 +56,8 @@ Native controls use the desktop motion setting. Pictures stay still even with mo
     Use the NativeDesktop carousel with one slide visible and dots below it.
     Advance every eight seconds. Pause on hover and keyboard focus, in inactive
     windows and when the desktop requests reduced motion.
-    If a screenshot fails, move that app to Other apps and remove its slide.
+    If a screenshot fails, remove its slide. If the app ranks high enough for
+    Popular, put it back in rank order. Otherwise link to it in Other apps.
     Let the carousel and shelves scroll to the pane edges. Their side insets
     include all space outside the centred content, even after it reaches its cap.
   * **Categories.** One shelf of labelled icon buttons opens the full lists. Follow the
@@ -109,9 +110,11 @@ Native controls use the desktop motion setting. Pictures stay still even with mo
   Keep the whole reference for the operation.
   If a change times out, say that it may still be running and offer Refresh to check the result.
   After a successful install, select the installed copy even if it belongs to another installation.
-  Show the picture at its own aspect,
-  up to 320 px high (190 below 660), with Previous and Next when there are several. Then the description, licence, size, rating
-  and releases where known. Leave out missing facts.
+  Centre each picture over the dots, including the first and last. Keep its aspect ratio
+  and cap its height at 560 px (360 px for portraits). Leave 14 px between pictures
+  and give the caption the full column width. A click on the part of a picture
+  visible in the margin opens it in the viewer.
+  Follow with the description, licence, size, rating and releases where known. Leave out missing facts.
 * **AUR.** Review PKGBUILD opens the recipe before any build. Show all the text, then Build
   and install or Cancel. Withhold approval if PKGBUILD is missing or empty, or if any file
   cannot be shown, with one exception. FormalSpec lets the user approve a non-text file
@@ -205,6 +208,9 @@ and installation records stay on the machine.
 | The same | `https://flathub.org/api/v2/collection/trending?page=1&per_page=48` |
 | The local pacman database exists | `https://pkgstats.archlinux.de/api/packages?limit=5000` |
 
+Read the rankings on startup, at UTC midnight and when retrying the sources. A new
+ranking takes effect with the next catalogue or visit to Explore. Leave the cards
+and slides where they are while someone browses the page.
 Workers read each list independently. Keep the last valid answer in the Store cache,
 at most 1 MiB per list on disk and on the wire. Use it for 24 hours, then show it
 while refreshing until it reaches seven days old. Ignore corrupt, oversized or empty
@@ -264,11 +270,16 @@ to get around a refusal.
 
 ## Changes
 
-Keep the active operation visible while browsing. Give its name and current step, progress
-as a bar and percentage where measured and Cancel while possible. With reduced motion on, use
-the step alone until the worker has a number to show. Wait for the worker to stop before accepting a new
-change. On success refresh the catalogue. Keep Undo available after a FormalSpec install.
-Its banner explains that Undo commits the removal. The engine applies and pushes the commit.
+Keep progress below the scroll area so the page stays put. Name the app and the current
+step. Enable Cancel while the worker can still stop. Show a percentage only when the
+worker reports bytes against a known total or the package manager reports a percentage.
+For resource counts or steps without a measurement, clear the number and show an
+indeterminate bar. Hold the segment still with reduced motion. Show “Checking installed
+apps” while reading the result after FormalSpec exits. Wait for the worker to stop before
+accepting a new change.
+Keep Undo available after a FormalSpec install. It removes the app and saves the change
+in the spec. For a change awaiting installation it removes only the entry.
+The engine applies and pushes the commit.
 Distinguish a local commit that still needs a push from one awaiting an administrator’s apply. Dismiss closes the
 banner without changing the app. A failed operation names the app and offers Try again,
 including after going offline. When package lists are out of date, Refresh checks the

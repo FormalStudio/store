@@ -75,6 +75,13 @@ impl Rankings {
                 });
             }
         });
+        if let Ok(lists) = lists.into_inner()
+            && lists.popular.is_empty()
+            && lists.trending.is_empty()
+            && lists.packages.is_empty()
+        {
+            publish(lists);
+        }
     }
 }
 

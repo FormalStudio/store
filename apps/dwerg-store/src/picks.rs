@@ -36,6 +36,8 @@ pub(crate) fn categories(app: &Entry) -> impl Iterator<Item = &'static str> + '_
 #[derive(Default)]
 pub(crate) struct Picks {
     pub featured: Vec<Arc<Entry>>,
+    pub refresh_on_leave: bool,
+    popular: HashMap<AppId, usize>,
     pub banner: ShelfHandle,
     pub tiles: ShelfHandle,
     pub categories: Vec<(&'static str, &'static str)>,
@@ -69,7 +71,19 @@ impl Picks {
 
     pub fn image_failed(&mut self, id: &AppId) {
         let Some(index) = self.featured.iter().position(|app| app.id == *id) else { return };
-        let app = self.featured.remove(index);
+        let mut app = self.featured.remove(index);
+        if let Some(rank) = self.popular.get(id) {
+            let Some(row) = self.rows.iter_mut().find(|row| row.title == "Popular") else {
+                self.rows.insert(0, Row { title: "Popular", apps: vec![app], handle: ShelfHandle::new() });
+                return;
+            };
+            let at = row.apps.partition_point(|entry| self.popular.get(&entry.id).is_some_and(|other| other < rank));
+            row.apps.insert(at, app);
+            if row.apps.len() <= self.popular.len() {
+                return;
+            }
+            app = row.apps.remove(self.popular.len());
+        }
         if let Some(row) = self.rows.iter_mut().find(|row| row.title == "Other apps") {
             row.apps.push(app);
         } else {
@@ -169,6 +183,7 @@ impl Picks {
             }
             count
         };
+        let ranks = popular.iter().take(limit).enumerate().map(|(index, app)| (app.id.clone(), index)).collect();
         let popular_count = add("Popular", popular);
         add("Trending", rankings.trending.iter().filter_map(from_hub).collect());
         let mut recent: Vec<_> =
@@ -195,7 +210,7 @@ impl Picks {
         if local.len() <= 12 {
             add("Other apps", local);
         }
-        Self { featured, categories, rows, ..Self::default() }
+        Self { featured, categories, rows, popular: ranks, ..Self::default() }
     }
 }
 
@@ -334,6 +349,17 @@ mod tests {
         assert!(games.apps.iter().all(|app| categories(app).any(|tag| tag == "Game")));
         let verified = today.rows.iter().find(|row| row.title == "Verified on Flathub").unwrap();
         assert!(verified.apps.iter().all(|app| app.offers[0].verified));
+    }
+
+    #[test]
+    fn failed_popular_previews_keep_their_rank() {
+        let rankings = Rankings { packages: vec!["inkscape".into(), "supertuxkart".into()], ..Default::default() };
+        let mut picks = Picks::new(&desktop(), &rankings, 0);
+        let id = picks.featured[0].id.clone();
+        picks.image_failed(&id);
+        assert_eq!(picks.rows[0].title, "Popular");
+        assert_eq!(picks.rows[0].apps[0].id, id);
+        assert_eq!(picks.rows.iter().flat_map(|row| &row.apps).filter(|app| app.id == id).count(), 1);
     }
 
     #[test]
