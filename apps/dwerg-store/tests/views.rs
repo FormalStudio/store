@@ -208,9 +208,11 @@ fn explore_category_details_and_sources(cx: &mut TestApp) {
     store.click("install");
     store.finished();
     assert!(store.remove(false).contains("Flathub"));
+    let choice = store.node("source").value.unwrap();
     store.remove(true);
     store.finished();
     store.node("install");
+    assert_eq!(store.node("source").value.unwrap(), choice, "the page went to another source");
 }
 
 #[nd::test]
@@ -1495,6 +1497,9 @@ fn rankings_wait_until_the_next_visit_to_explore(cx: &mut TestApp) {
     let ranked = store.text();
     store.hear(News::Rankings(Default::default()));
     assert_eq!(store.text(), ranked);
+    store.click("category-Graphics");
+    store.act(&Back);
+    assert!(store.text().contains("Popular"), "a load that got nothing took the list away");
 }
 
 #[nd::test]

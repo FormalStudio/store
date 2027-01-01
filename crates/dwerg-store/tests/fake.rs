@@ -59,10 +59,11 @@ fn an_app_is_found_installed_and_removed() {
     assert_eq!((found[0].name.as_str(), failed.len()), ("Inkscape", 0));
     assert_eq!(store.engine_for(&found[0].offers[0].id), EngineKind::Direct);
     let (phases, result) = all(store.install(&found[0].offers[0]), true);
-    assert_eq!((phases, result), (vec![Phase::Preparing, Phase::Downloading, Phase::Installing], Ok(())));
+    let expected = vec![Phase::Preparing, Phase::Downloading, Phase::Installing, Phase::Checking];
+    assert_eq!((phases, result), (expected, Ok(())));
     assert!(is_installed(&store, "org.inkscape.Inkscape"));
     let offer = store.catalog().get(&AppId("org.inkscape.Inkscape".into())).unwrap().installed().unwrap().clone();
-    assert_eq!(all(store.remove(&offer), true), (vec![Phase::Removing], Ok(())));
+    assert_eq!(all(store.remove(&offer), true), (vec![Phase::Removing, Phase::Checking], Ok(())));
     assert!(!is_installed(&store, "org.inkscape.Inkscape"));
 }
 
@@ -72,7 +73,7 @@ fn a_build_waits_for_a_yes_and_a_no_ends_it() {
     let catalog = block_on(store.load());
     let id = OfferId { source: SourceId::Aur, reference: "spotify".into() };
     let offer = catalog.with_offer(&id).unwrap().1;
-    assert_eq!(all(store.install(offer), false), (vec![], Err(Error::Cancelled)));
+    assert_eq!(all(store.install(offer), false), (vec![Phase::Checking], Err(Error::Cancelled)));
     assert!(!is_installed(&store, "com.spotify.Client"));
     assert_eq!(all(store.install(offer), true).1, Ok(()));
     assert!(is_installed(&store, "com.spotify.Client"));

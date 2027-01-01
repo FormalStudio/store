@@ -107,9 +107,9 @@ impl Direct {
             if let Some((name, step)) = changed(line) {
                 job.touches(Thing::Package(name.to_owned()), step, true);
             }
-            if let Some((phase, done, item)) = reading.read(line) {
+            if let Some((phase, item)) = reading.read(line) {
                 let can_cancel = !reading.commits && matches!(phase, Phase::Preparing | Phase::Downloading);
-                tell(phase, done, item.as_deref(), can_cancel);
+                tell(phase, None, item.as_deref(), can_cancel);
             }
             told.take_if(|_| line == helper::READY)
         })?;
@@ -353,8 +353,8 @@ fn changed(line: &str) -> Option<(&str, Step)> {
     verbs.into_iter().find_map(|(verb, step)| Some((line.strip_prefix(verb)?, step)))
 }
 
-/// How far it is: what it does, how much of that is done, and to what.
-type Reading = (Phase, Option<f64>, Option<String>);
+/// What it does, and to what. pacman counts packages and says nothing of their bytes, so there is no share to tell.
+type Reading = (Phase, Option<String>);
 
 /// What pacman has said until now.
 #[derive(Default)]
@@ -363,9 +363,6 @@ struct Pacman {
     /// Whether it is past the point of no return. What it says of downloads from there on is of its second look at them.
     commits: bool,
     said: Vec<String>,
-    packages: usize,
-    fetched: usize,
-    changed: usize,
     /// What it does to the packages, which its hooks are still a part of.
     phase: Option<Phase>,
 }
@@ -374,29 +371,20 @@ impl Pacman {
     /// What a line means for how far it is.
     fn read(&mut self, line: &str) -> Option<Reading> {
         self.said.push(web::hosts_only(line));
-        let part = |number: usize, of: usize| (of > 0).then(|| (number as f64 / of as f64).min(1.));
         if line == helper::ASKS {
             self.commits = true;
             // It looks at what it fetched, and can not be ended any more.
-            return Some((Phase::Preparing, None, None));
+            return Some((Phase::Preparing, None));
         }
         if line == helper::READY {
             self.began = true;
-            return Some((Phase::Preparing, None, None));
-        }
-        if let Some(rest) = line.strip_prefix("Package (") {
-            self.packages = rest.split(')').next()?.parse().ok()?;
-            return None;
+            return Some((Phase::Preparing, None));
         }
         if let Some(name) = line.strip_suffix(" downloading...") {
             if self.commits {
                 return None;
             }
-            let name = name.trim();
-            // The lists of the repositories come before anybody knows how many packages there are.
-            let done = part(self.fetched, self.packages);
-            self.fetched += usize::from(self.packages > 0);
-            return Some((Phase::Downloading, done, Some(name.into())));
+            return Some((Phase::Downloading, Some(name.trim().into())));
         }
         let verbs = [
             ("installing ", Phase::Installing),
@@ -407,13 +395,11 @@ impl Pacman {
         ];
         for (verb, phase) in verbs {
             if let Some(name) = line.strip_prefix(verb).and_then(|line| line.strip_suffix("...")) {
-                let done = part(self.changed, self.packages);
-                self.changed += 1;
                 self.phase = Some(phase);
-                return Some((phase, done, Some(name.into())));
+                return Some((phase, Some(name.into())));
             }
         }
-        line.starts_with(":: Running post-transaction hooks").then_some((self.phase?, Some(1.), None))
+        line.starts_with(":: Running post-transaction hooks").then_some((self.phase?, None))
     }
 
     fn error(&self) -> Error {
@@ -561,7 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn what_pacman_says_becomes_how_far_it_is() {
+    fn what_pacman_says_becomes_a_phase_without_a_share() {
         let said = "ready\nresolving dependencies...\n\nPackage (2)   New Version\n\n:: Retrieving packages...\n \
                     tree-2.3.2-1-x86_64 downloading...\n cowsay-3.8.4-1-any downloading...\n:: Processing package changes...\n\
                     installing tree...\ninstalling cowsay...\n:: Running post-transaction hooks...";
@@ -570,12 +556,12 @@ mod tests {
         assert_eq!(
             told,
             [
-                (Phase::Preparing, None, None),
-                (Phase::Downloading, Some(0.), item("tree-2.3.2-1-x86_64")),
-                (Phase::Downloading, Some(0.5), item("cowsay-3.8.4-1-any")),
-                (Phase::Installing, Some(0.), item("tree")),
-                (Phase::Installing, Some(0.5), item("cowsay")),
-                (Phase::Installing, Some(1.), None),
+                (Phase::Preparing, None),
+                (Phase::Downloading, item("tree-2.3.2-1-x86_64")),
+                (Phase::Downloading, item("cowsay-3.8.4-1-any")),
+                (Phase::Installing, item("tree")),
+                (Phase::Installing, item("cowsay")),
+                (Phase::Installing, None),
             ]
         );
         let said = "ready\ncommit?\n core downloading...\nPackage (1)  New Version\ninstalling tree...";
@@ -583,11 +569,7 @@ mod tests {
         assert_eq!(phases, [Phase::Preparing, Phase::Preparing, Phase::Installing], "nothing is fetched twice");
         let said = "ready\nPackage (1)  Old Version\n:: Processing package changes...\nremoving tree...\n\
                     :: Running post-transaction hooks...";
-        let removing = [
-            (Phase::Preparing, None, None),
-            (Phase::Removing, Some(0.), item("tree")),
-            (Phase::Removing, Some(1.), None),
-        ];
+        let removing = [(Phase::Preparing, None), (Phase::Removing, item("tree")), (Phase::Removing, None)];
         assert_eq!(read(said).1, removing);
     }
 

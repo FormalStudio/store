@@ -198,11 +198,11 @@ fn a_package_is_installed_and_removed_by_the_helper() {
     let btop = distro("btop");
     let told = finish(&store.install(&offer(&store, &btop)), true);
     assert_eq!(told.result, Ok(()));
-    assert_eq!(told.phases, [Phase::Authorizing, Phase::Preparing, Phase::Installing]);
+    assert_eq!(told.phases, [Phase::Authorizing, Phase::Preparing, Phase::Installing, Phase::Checking]);
     assert_eq!(machine.changes(), ["helper install btop"]);
     assert!(is_installed(&store, &btop));
     let told = finish(&store.remove(&offer(&store, &btop)), true);
-    assert_eq!((told.result, told.phases.last()), (Ok(()), Some(&Phase::Removing)));
+    assert_eq!((told.result, &told.phases[told.phases.len() - 2..]), (Ok(()), &[Phase::Removing, Phase::Checking][..]));
     assert_eq!(machine.changes(), ["helper remove btop"]);
     assert!(!is_installed(&store, &btop));
     assert_eq!(finish(&store.undo(&offer(&store, &btop)), true).result, Ok(()));
@@ -326,7 +326,7 @@ fn a_flatpak_is_installed_where_its_remote_is_and_the_store_says_so_before() {
     let own = flatpak("flathub", Reach::User, "org.example.Paint");
     assert_eq!(store.scope(&own), Ok(Scope { reach: Reach::User, entry: None }));
     let told = finish(&store.install(&offer(&store, &own)), true);
-    assert_eq!((told.result, told.phases), (Ok(()), vec![Phase::Preparing, Phase::Downloading]));
+    assert_eq!((told.result, told.phases), (Ok(()), vec![Phase::Preparing, Phase::Downloading, Phase::Checking]));
     assert_eq!(machine.changes(), [format!("flatpak install -y --user flathub {PAINT}")]);
     let there = offer(&store, &own);
     let installed = there.installed.as_ref().unwrap();

@@ -442,7 +442,7 @@ impl View {
             News::Saved(id, result) => self.saved(id, result, cx),
             News::Removal(..) | News::File(..) | News::Created(..) => return,
             News::Rankings(rankings) => {
-                self.rankings = rankings;
+                self.rankings.take(rankings);
                 if self.page != Page::Explore {
                     self.picks.take();
                 } else if let Some(picks) = self.picks.get_mut() {
@@ -468,7 +468,7 @@ impl View {
             }
             News::Results(..) => return,
             News::Transaction(event) => {
-                if matches!(event, Event::Ended(Ok(())))
+                if matches!(event, Event::Ended(_))
                     && let Some(window) = cx.window_ids().next()
                     && let Some(header) = cx.bounds_of(window, "app-header")
                 {

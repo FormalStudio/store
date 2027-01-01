@@ -30,6 +30,20 @@ enum Feed {
 }
 
 impl Rankings {
+    /// Takes a later answer. Loads can overlap, and one that got nothing must not empty a list that another has filled.
+    pub fn take(&mut self, later: Self) {
+        self.flathub = later.flathub;
+        for (list, ids) in [
+            (&mut self.popular, later.popular),
+            (&mut self.trending, later.trending),
+            (&mut self.packages, later.packages),
+        ] {
+            if !ids.is_empty() {
+                *list = ids;
+            }
+        }
+    }
+
     /// Run on a worker. Each list can arrive from disk and again from the network.
     pub fn load(machine: &Environment, publish: impl Fn(Self) + Sync) {
         let flathub: Vec<_> = flatpak::remotes(machine)

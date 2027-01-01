@@ -554,7 +554,7 @@ impl Store {
                 during.publish();
             });
             let result = work(&*engine, job, &before, undone.as_ref());
-            if kind == EngineKind::FormalSpec && job.has_begun() {
+            if kind == EngineKind::Direct || job.has_begun() {
                 job.tell(Progress { offer: None, phase: Phase::Checking, done: None, item: None, can_cancel: false });
             }
             let result = result.map_err(|error| in_names(error, &catalog, &offers));

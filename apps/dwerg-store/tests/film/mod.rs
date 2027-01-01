@@ -316,6 +316,8 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, previews: &
         let (send, events) = async_channel::unbounded();
         cx.update(|cx| {
             host.update(cx, |nd| {
+                // The Tab of an earlier picture would outline what this one focuses.
+                nd.pointer_down(window.id());
                 window.root().update(nd, |view, cx| {
                     if view.reviewing() {
                         view.decline();
@@ -397,21 +399,45 @@ fn render(out: &Path, narrow: bool, wide: bool, pictures: &Pictures, previews: &
                         })
                     })
                 };
+                let start = |cx: &mut HeadlessAppContext| {
+                    let (send, events) = async_channel::unbounded();
+                    cx.update(|cx| {
+                        host.update(cx, |app| {
+                            window.root().update(app, |view, _| view.send = send);
+                            let control = match name {
+                                "remove" => "remove",
+                                "partial" => "update-all",
+                                _ => "install",
+                            };
+                            let node = app.node_with_id(window.id(), control).unwrap().0;
+                            app.perform(node, &nd::test::SemanticAction::Click).unwrap();
+                        })
+                    });
+                    settle(cx);
+                    events
+                };
                 let before = (name == "undo").then(|| picture_y(&mut cx));
-                let (send, events) = async_channel::unbounded();
-                cx.update(|cx| {
-                    host.update(cx, |app| {
-                        window.root().update(app, |view, _| view.send = send);
-                        let control = match name {
-                            "remove" => "remove",
-                            "partial" => "update-all",
-                            _ => "install",
-                        };
-                        let node = app.node_with_id(window.id(), control).unwrap().0;
-                        app.perform(node, &nd::test::SemanticAction::Click).unwrap();
-                    })
-                });
-                settle(&mut cx);
+                if let Some(y) = before {
+                    *engine.install_error.lock().unwrap() = Some(dwerg_store::Error::Cancelled);
+                    let events = start(&mut cx);
+                    let hear = |cx: &mut HeadlessAppContext, until: fn(&View) -> bool| {
+                        cx.update(|cx| {
+                            host.update(cx, |app| {
+                                window.root().update(app, |v, cx| {
+                                    while !until(v) {
+                                        v.hear(events.recv_blocking().unwrap(), cx);
+                                    }
+                                })
+                            })
+                        });
+                        settle(cx);
+                    };
+                    hear(&mut cx, |v| v.running.is_none());
+                    assert_eq!(picture_y(&mut cx), y, "cancelling the install moved the picture");
+                    hear(&mut cx, |v| !v.checking);
+                    *engine.install_error.lock().unwrap() = None;
+                }
+                let events = start(&mut cx);
                 if let Some(y) = before {
                     assert_eq!(picture_y(&mut cx), y, "starting the install moved the picture");
                 }

@@ -309,7 +309,11 @@ impl View {
                                     format!("Installed {name}.")
                                 }
                             }
-                            Change::Remove(name, _) => {
+                            Change::Remove(name, offer) => {
+                                // Nothing is installed now, and the page would go to the first source.
+                                if self.current().is_some_and(|app| app.offers.iter().any(|o| o.id == offer.id)) {
+                                    self.source = Some(offer.id);
+                                }
                                 if recorded {
                                     format!("Removed {name} from the spec.")
                                 } else {
