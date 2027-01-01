@@ -255,7 +255,8 @@ fn component(it: &Element, origin: &str, base: Option<&str>, icons: &Icons, lang
     // or without a slash at its end.
     let folder = base.and_then(|base| {
         let mut folder = Url::parse(base.trim()).ok()?;
-        folder.path_segments_mut().ok()?.pop_if_empty().push("");
+        let path = format!("{}/", folder.path().trim_end_matches('/'));
+        folder.set_path(&path);
         Some(folder)
     });
     let address = |text: String| {
@@ -574,6 +575,7 @@ mod tests {
                 "1.png?a=1",
                 "https://media.example.org/x/1.png?a=1",
             ),
+            (r#" media_baseurl="https://media.example.org/x//""#, "1.png", "https://media.example.org/x/1.png"),
             ("", "HTTPS://example.org/1.png", "https://example.org/1.png"),
             ("", "https://example.org/1.png", "https://example.org/1.png"),
             ("", "http://example.org/1.png", "http://example.org/1.png"),

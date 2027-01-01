@@ -2061,6 +2061,15 @@ fn help_has_the_option_only_under_its_whole_name() {
 }
 
 #[test]
+fn nothing_has_fspec_colour_what_is_read() {
+    let machine = Machine::new();
+    let help = r#"if [ "$NO_COLOR" = 1 ]; then b= e=; else b=$(printf '\033[1m') e=$(printf '\033[0m'); fi
+echo "      $b--approve-built$e <NAME>""#;
+    machine.write("help-do", help.as_bytes());
+    assert_eq!(of_spec(&block_on(machine.store_with_spec().load())), []);
+}
+
+#[test]
 fn help_without_options_is_no_sign_of_age() {
     let machine = Machine::new();
     machine.write("help-do", b"exit 0");
