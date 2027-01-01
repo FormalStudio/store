@@ -42,7 +42,7 @@ impl Direct {
         self.tell_helper(job, offer, verb, things, None)
     }
 
-    /// Has it install packages that were built, once the user has said yes to what of them the gate asks about.
+    /// Only install-files can ask about a build, and the answer depends on the recipes sent to the helper.
     pub(crate) fn install_built(
         &self,
         job: &Job,
@@ -50,8 +50,7 @@ impl Direct {
         files: &[&str],
         told: &Told,
     ) -> Result<(), Error> {
-        let told = serde_json::to_string(told).map_err(|error| Error::failed("dwerg-store", error))?;
-        self.tell_helper(job, offer, "install-files", files, Some(format!("{}{told}", helper::BUILT_FROM)))
+        self.tell_helper(job, offer, "install-files", files, Some(told))
     }
 
     fn tell_helper(
@@ -60,14 +59,18 @@ impl Direct {
         offer: Option<&OfferId>,
         verb: &str,
         things: &[&str],
-        mut told: Option<String>,
+        built: Option<&Told>,
     ) -> Result<(), Error> {
         // The backend is in other programs too, which can be on a machine without the package that has the helper. pkexec would
         // say of that what it says of a no.
         if !self.environment.helper.is_file() {
             return Err(Error::Missing("dwerg-store".into()));
         }
-        let has_files = told.is_some();
+        let mut told = built
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| Error::failed("dwerg-store", error))?
+            .map(|text| format!("{}{text}", helper::BUILT_FROM));
         let mut refused = None;
         let mut command = match &self.environment.elevate {
             Some(elevate) => {
@@ -92,8 +95,11 @@ impl Direct {
         let mut reading = Pacman::default();
         let status = program::run(job, "pacman", command, End::Word, self.environment.silence, |line| {
             // Once it changes something, a line can be one of a package that it installs.
-            if let Some(unseen) = line.strip_prefix(helper::ASKS_ABOUT).filter(|_| has_files && !reading.commits) {
-                return Some(agreed(job, unseen).unwrap_or_else(|error| {
+            if let Some(built) = built
+                && !reading.commits
+                && let Some(unseen) = line.strip_prefix(helper::ASKS_ABOUT)
+            {
+                return Some(agreed(job, unseen, built).unwrap_or_else(|error| {
                     refused = Some(error);
                     helper::CANCEL.to_owned()
                 }));
@@ -275,9 +281,10 @@ fn remote_of(offer: &OfferId) -> Option<&RemoteId> {
 }
 
 /// Shows the user what the gate asks about, and returns the word for a yes to exactly that.
-fn agreed(job: &Job, unseen: &str) -> Result<String, Error> {
+fn agreed(job: &Job, unseen: &str, built: &Told) -> Result<String, Error> {
     let unseen: Vec<Unseen> = serde_json::from_str(unseen).map_err(|error| Error::failed("dwerg-store", error))?;
-    job.ask(Question::Built(unseen.iter().map(BuiltPackage::of).collect()))?;
+    let texts = built.recipes.iter().flat_map(|it| it.files.values().map(String::as_str)).collect();
+    job.ask(Question::Built(unseen.iter().map(|it| BuiltPackage::of(it, &texts)).collect()))?;
     let ids = unseen.iter().map(Unseen::id).collect::<Result<Vec<_>, _>>();
     let ids = ids.map_err(|error| Error::failed("dwerg-store", error))?;
     Ok(format!("{}{}", helper::YES_TO, ids.join(" ")))

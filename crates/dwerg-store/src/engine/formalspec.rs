@@ -42,7 +42,13 @@ pub struct FormalSpec {
 /// Whether the `fspec` of the machine is new enough, or why nobody knows, and which file that was found of. Another file
 /// there is asked anew.
 #[derive(Default)]
-pub struct Age(Mutex<Option<(FileId, Result<(), Error>)>>);
+pub struct Age(Mutex<Option<Probe>>);
+
+struct Probe {
+    file: FileId,
+    finished: Instant,
+    answer: Result<(), Error>,
+}
 
 #[derive(PartialEq, Eq)]
 struct FileId {
@@ -283,36 +289,63 @@ impl FormalSpec {
     /// Refuses a program that is too old. Its help says it without a look at the spec. That it could not say it stays the
     /// answer too, until somebody asks `again`.
     fn new_enough(&self, again: bool) -> Result<(), Error> {
+        let arrived = Instant::now();
+        let mut kept = self.age.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut file = self.file_id()?;
+        if let Some(probe) = &*kept
+            && probe.file == file
+            && (!again || arrived <= probe.finished || matches!(probe.answer, Ok(()) | Err(Error::OldFormalSpec)))
+        {
+            return probe.answer.clone();
+        }
+        // A replacement between stat and exec makes it impossible to tell which file answered.
+        for _ in 0..3 {
+            let answer = self.check_help();
+            let current = self.file_id()?;
+            if current == file {
+                *kept = Some(Probe { file, finished: Instant::now(), answer: answer.clone() });
+                return answer;
+            }
+            file = current;
+        }
+        Err(Error::failed("fspec", "the executable kept changing while checking its help"))
+    }
+
+    fn file_id(&self) -> Result<FileId, Error> {
         let path = self.environment.program("fspec")?;
         let about = path.metadata().map_err(|error| Error::failed("fspec", error))?;
-        let file = FileId {
-            path,
-            device: about.dev(),
-            inode: about.ino(),
-            size: about.size(),
-            changed: (about.ctime(), about.ctime_nsec()),
-        };
-        // Kept for as long as it is asked: who comes meanwhile waits for the same answer.
-        let mut kept = self.age.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((of, answer)) = &*kept
-            && *of == file
-            && (!again || matches!(answer, Ok(()) | Err(Error::OldFormalSpec)))
-        {
-            return answer.clone();
-        }
+        let changed = (about.ctime(), about.ctime_nsec());
+        Ok(FileId { path, device: about.dev(), inode: about.ino(), size: about.size(), changed })
+    }
+
+    fn check_help(&self) -> Result<(), Error> {
         let mut arguments = self.plain("install");
         arguments.push("--help".into());
-        let answer = match self.hear(None, &arguments, self.environment.patience.min(HELP)) {
-            Ok(said) if said.code == Some(0) => {
-                let has_it = said.stdout.contains(NEWEST) || said.stderr.contains(NEWEST);
-                if has_it { Ok(()) } else { Err(Error::OldFormalSpec) }
+        let said = self.hear(None, &arguments, self.environment.patience.min(HELP))?;
+        if said.code != Some(0) {
+            if knows_no_such_thing(&said, &arguments) {
+                return Err(Error::OldFormalSpec);
             }
-            Ok(said) if knows_no_such_thing(&said) => Err(Error::OldFormalSpec),
-            Ok(said) => Err(in_its_words(Error::failed("fspec", tail(&said.stderr)))),
-            Err(error) => Err(error),
-        };
-        *kept = Some((file, answer.clone()));
-        answer
+            return Err(in_its_words(Error::failed("fspec", tail(&said.stderr))));
+        }
+        let mut listed = false;
+        for line in said.stdout.lines().chain(said.stderr.lines()) {
+            let mut words = line.split_whitespace();
+            let Some(mut option) = words.next() else { continue };
+            if option.starts_with('-') && option.ends_with(',') {
+                let Some(long) = words.next() else { continue };
+                option = long;
+            }
+            if option == NEWEST {
+                return Ok(());
+            }
+            listed |= option.starts_with("--");
+        }
+        if listed {
+            Err(Error::OldFormalSpec)
+        } else {
+            Err(Error::failed("fspec", "inconclusive help for app install: no options listed"))
+        }
     }
 
     fn hear(&self, job: Option<&Job>, arguments: &[String], patience: Duration) -> Result<program::Answer, Error> {
@@ -326,7 +359,7 @@ impl FormalSpec {
         let said = self.hear(job, arguments, patience)?;
         match said.code {
             Some(0) => Ok(said.stdout),
-            _ if knows_no_such_thing(&said) => Err(Error::OldFormalSpec),
+            _ if knows_no_such_thing(&said, arguments) => Err(Error::OldFormalSpec),
             _ => Err(Error::failed("fspec", tail(&said.stderr))),
         }
     }
@@ -506,8 +539,9 @@ impl FormalSpec {
             job.ask(Question::Build(shown_scripts))?;
             is_new = true;
         }
+        let texts = scripts.iter().flat_map(|it| &it.files).map(|(_, text)| text.as_str()).collect();
         let unseen: Vec<_> =
-            built.iter().filter(|it| !approved.built.contains(it)).map(|it| it.package.spelled()).collect();
+            built.iter().filter(|it| !approved.built.contains(it)).map(|it| it.package.spelled(&texts)).collect();
         if !unseen.is_empty() {
             job.ask(Question::Built(unseen))?;
             is_new = true;
@@ -844,11 +878,26 @@ fn listing(hit: Hit, arch: &str) -> Option<Listing> {
 
 /// Whether it was asked for something that it does not know. A program that it runs can say the same of its own arguments, but
 /// not before anything else, with how to use fspec behind it and with this code.
-fn knows_no_such_thing(said: &program::Answer) -> bool {
-    let begins = ["error: unrecognized subcommand '", "error: unexpected argument '"];
-    said.code == Some(2)
-        && begins.iter().any(|it| said.stderr.trim_start().starts_with(it))
-        && said.stderr.lines().any(|line| line.starts_with("Usage: fspec"))
+fn knows_no_such_thing(said: &program::Answer, arguments: &[String]) -> bool {
+    let mut lines = said.stderr.trim_start().lines();
+    let Some(first) = lines.next() else { return false };
+    let usage = |line: &str| line.strip_prefix("Usage: ").and_then(|s| s.split_whitespace().next()) == Some("fspec");
+    if said.code != Some(2) || !lines.any(usage) {
+        return false;
+    }
+    if let Some(name) = first.strip_prefix("error: unrecognized subcommand '").and_then(|s| s.strip_suffix('\'')) {
+        let command = match arguments {
+            [spec, _, rest @ ..] if spec == "--spec" => rest,
+            _ => arguments,
+        };
+        return matches!(command, [verb, ..] if verb == name)
+            || matches!(command, [app, verb, ..] if app == "app" && verb == name);
+    }
+    let Some(option) = first.strip_prefix("error: unexpected argument '").and_then(|s| s.strip_suffix("' found"))
+    else {
+        return false;
+    };
+    option.starts_with("--") && arguments.iter().take_while(|it| *it != "--").any(|it| it == option)
 }
 
 fn in_its_words(error: Error) -> Error {

@@ -253,7 +253,11 @@ fn component(it: &Element, origin: &str, base: Option<&str>, icons: &Icons, lang
     };
     // Whoever shows a picture opens what stands here, and a path would be a file of the user. The base names a folder, with
     // or without a slash at its end.
-    let folder = base.and_then(|base| Url::parse(&format!("{}/", base.trim().trim_end_matches('/'))).ok());
+    let folder = base.and_then(|base| {
+        let mut folder = Url::parse(base.trim()).ok()?;
+        folder.path_segments_mut().ok()?.pop_if_empty().push("");
+        Some(folder)
+    });
     let address = |text: String| {
         if text.is_empty() {
             return None;
@@ -527,6 +531,14 @@ mod tests {
     }
 
     #[test]
+    fn a_base_with_a_query_keeps_its_folder() {
+        let text = r#"<components media_baseurl="https://media.example.org/x?set=1"><component type="desktop"><id>a</id>
+            <icon type="remote" width="64">icon.png</icon></component></components>"#;
+        let app = read_as(text, &[]).remove(0).app;
+        assert_eq!(app.icon, Some(Icon::Web("https://media.example.org/x/icon.png".into())));
+    }
+
+    #[test]
     fn a_picture_is_on_the_web_or_is_not_there() {
         let shown = |base: &str, address: &str| {
             let text = format!(
@@ -557,6 +569,11 @@ mod tests {
             (base, " a b.png ", "https://media.example.org/x/a%20b.png"),
             (base, "HTTP://example.org/1.png", "http://example.org/1.png"),
             (r#" media_baseurl=" HTTPS://media.example.org/x ""#, "1.png", "https://media.example.org/x/1.png"),
+            (
+                r#" media_baseurl="https://media.example.org/x?set=1#top""#,
+                "1.png?a=1",
+                "https://media.example.org/x/1.png?a=1",
+            ),
             ("", "HTTPS://example.org/1.png", "https://example.org/1.png"),
             ("", "https://example.org/1.png", "https://example.org/1.png"),
             ("", "http://example.org/1.png", "http://example.org/1.png"),

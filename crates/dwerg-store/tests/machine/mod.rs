@@ -235,6 +235,7 @@ if [ -e "$M/dies" ]; then exit 1; fi"#;
 const MAKEPKG: &str = r#"base=$(sed -n 's/^pkgname=//p' PKGBUILD)
 echo "==> Making package: $base"
 if [ "$(cat "$M/broken" 2>/dev/null)" = "$base" ]; then echo '==> ERROR: A failure occurred in build().'; exit 4; fi
+if [ -e "$M/packs" ]; then . "$M/packs"; exit; fi
 cd "$PKGDEST"
 for name in "$base" "$base-debug"; do
   : > "$name-9-1-any$PKGEXT"
@@ -255,6 +256,7 @@ shift 2
 file=apps.star
 if [ "$1" = --file ]; then file=$2; fi
 if [ "$1" = --help ]; then
+  if [ -e "$M/help-do" ]; then . "$M/help-do"; exit; fi
   if [ -e "$M/help-hangs" ]; then sleep 60; fi
   if [ -e "$M/help-is-slow" ]; then sleep 1; fi
   if [ -e "$M/help-fails" ]; then echo 'Error: no memory' >&2; exit 1; fi

@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
+mod gate;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -13,8 +15,10 @@ use std::{
 };
 
 use dwerg_store::helper::{self, Change, Place, Recipe, Told};
-use fspec_gate::{Machine, Said, Unseen};
+use fspec_gate::Unseen;
 use tar::EntryType;
+
+use crate::gate::nothing_there;
 
 const POLICY: &str = include_str!("../../../packaging/store/org.dwerg.store.policy");
 const NOBODY: u32 = 65534;
@@ -271,23 +275,6 @@ impl Setup {
     fn mark(&self, name: &str) {
         fs::write(self.dir.path().join(name), "").unwrap();
     }
-}
-
-/// A machine on which there is nothing of anybody.
-fn nothing_there(root: &Path) -> Machine<'_> {
-    let run = &|program: &str, arguments: &[&str]| {
-        let said = |status, stdout: &str| Ok(Said { status, stdout: stdout.into(), stderr: String::new() });
-        match (program, arguments) {
-            ("pacman-conf", ["DBPath"]) => said(0, "/var/lib/pacman/\n"),
-            ("pacman-conf", ["CacheDir"]) => said(0, "/var/cache/pacman/pkg/\n"),
-            ("pacman-conf", ["GPGDir"]) => said(0, "/etc/pacman.d/gnupg/\n"),
-            ("pacman-conf", ["HookDir"]) => said(0, "/etc/pacman.d/hooks/\n"),
-            ("pacman", ["-Ql"]) => said(0, ""),
-            ("pacman", ["-Qqo", ..]) => said(1, ""),
-            _ => unreachable!("it only asks: {program} {arguments:?}"),
-        }
-    };
-    Machine { root, run }
 }
 
 /// Something in a package: its path, what it is, its mode, and what is in it or where it leads.

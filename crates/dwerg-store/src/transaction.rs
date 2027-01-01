@@ -1,6 +1,7 @@
 //! Something that changes what is installed, while it happens. It goes on when nobody listens.
 
 use std::{
+    collections::BTreeSet,
     fmt,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -125,8 +126,8 @@ pub struct BuiltItem {
     /// For how many files of the directory `path` it stands, if it is not a single one.
     #[serde(default)]
     pub files: Option<u64>,
-    /// Whether what is in it was among the files of [`Question::Build`]. Where it goes to was not.
-    #[serde(default)]
+    /// Whether its full text was in the preceding [`Question::Build`] of this transaction.
+    #[serde(skip)]
     pub shown: bool,
 }
 
@@ -166,19 +167,19 @@ impl fmt::Display for NotText {
 impl BuiltPackage {
     /// What the gate says of a package, as the user can be shown it. A yes names all that the gate says, so whatever it comes to
     /// say more is an error here until it is shown as well.
-    pub(crate) fn of(unseen: &Unseen) -> Self {
+    pub(crate) fn of(unseen: &Unseen, texts: &BTreeSet<&str>) -> Self {
         let Unseen { package, version, file, hash, items } = unseen;
         let item = |it: &fspec_gate::Item| {
-            let fspec_gate::Item { path, why, mode, owner, size, sha256, link, text, files, shown } = it.clone();
-            BuiltItem { path, why, mode, owner, size, sha256, link, text, files, shown }
+            let fspec_gate::Item { path, why, mode, owner, size, sha256, link, text, files, shown: _ } = it.clone();
+            BuiltItem { path, why, mode, owner, size, sha256, link, text, files, shown: false }
         };
         let (package, version) = (package.clone(), version.clone());
         Self { package, version, file: file.clone(), hash: hash.clone(), items: items.iter().map(item).collect() }
-            .spelled()
+            .spelled(texts)
     }
 
     /// The same, with every character spelled out that would have the user read something else than what is there.
-    pub(crate) fn spelled(&self) -> Self {
+    pub(crate) fn spelled(&self, texts: &BTreeSet<&str>) -> Self {
         let line = |text: &String| spelled(text, &[]);
         let item = |it: &BuiltItem| BuiltItem {
             path: line(&it.path),
@@ -190,7 +191,10 @@ impl BuiltPackage {
             link: it.link.as_ref().map(line),
             text: it.text.as_ref().map(|text| spelled(text, &['\n', '\t'])),
             files: it.files,
-            shown: it.shown,
+            shown: it.files.is_none()
+                && it.link.is_none()
+                && it.size > 0
+                && it.text.as_deref().is_some_and(|text| !text.is_empty() && texts.contains(text)),
         };
         Self {
             package: line(&self.package),

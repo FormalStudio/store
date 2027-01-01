@@ -2,11 +2,13 @@
 
 #![allow(clippy::unwrap_used, reason = "a test ends at the first thing that is wrong")]
 
+mod gate;
 mod machine;
 
 use std::{
     fs,
     fs::File,
+    io::Write,
     os::unix::process::CommandExt,
     process::Command,
     sync::{
@@ -24,6 +26,7 @@ use dwerg_store::{
 };
 use fspec_gate::{Item, Unseen};
 
+use crate::gate::nothing_there;
 use crate::machine::{
     FLATHUB, LIMIT, Machine, Then, asks, aur, distro, ended, extra, finish, finish_with, flathub, flatpak, gzip, lacks,
     make_programs, operation, until, wait,
@@ -557,10 +560,153 @@ fn what_the_gate_asks_about_is_shown_and_the_yes_names_all_of_it() {
     assert_eq!(names, [("paint-bin", "9-1", "sha256-bb"), ("other", "9-1", "sha256-bb")]);
     let item = &built[0].items[0];
     assert_eq!(item.path, "/usr/share/libalpm/hooks/a\\u{a}b.hook", "nothing of it is hidden");
-    assert_eq!((item.text.as_deref(), item.shown), (Some("Exec = <b>\n\ta\\u{202e}"), true));
+    assert_eq!((item.text.as_deref(), item.shown), (Some("Exec = <b>\n\ta\\u{202e}"), false));
     let ids = all.each_ref().map(|it| it.id().unwrap()).join(" ");
     let heard = fs::read_to_string(machine.path("heard")).unwrap();
     assert_eq!(heard, format!("cancel\nyes-to {ids}\n"), "it is one to what the gate said, not to how it is spelled");
+}
+
+/// The file of a hook that is in a script of the AUR, and is in the package as well.
+const HOOK_FILE: &str = "[Action]\nWhen = PostTransaction\nExec = /usr/bin/true\n";
+
+/// Really packs what is built in this folder, with the hook as it is then.
+const PACKS: &str = r#"mkdir -p packed/usr/share/libalpm/hooks
+cp paint.hook packed/usr/share/libalpm/hooks/paint.hook
+printf 'pkgname = %s\npkgver = 9-1\n' "$base" > packed/.PKGINFO
+tar --format=ustar --owner=root:0 --group=root:0 --mode=go-w -C packed -cf "$PKGDEST/$base-9-1-any.pkg.tar" .PKGINFO usr"#;
+
+/// A build that leaves the hook as it was shown, and one that changes it first.
+fn builds() -> [(String, bool); 2] {
+    [(PACKS.into(), true), (format!("echo 'NeedsTargets' >> paint.hook\n{PACKS}"), false)]
+}
+
+/// Runs the helper as root would, for the next that asks for it, with the gate that it really has.
+fn serves_helper(machine: &Machine) -> std::thread::JoinHandle<Vec<Unseen>> {
+    let script = r#"printf '%s\n' "$@" > "$M/files"
+exec 3<&0
+cat <&3 > "$M/to" 2>/dev/null &
+cat "$M/from"
+exit "$(cat "$M/status")""#;
+    let pacman = r#"case "$*" in *-U*)
+  mkdir -p "$L/paint-ink-9-1"
+  printf '%%NAME%%\npaint-ink\n\n%%VERSION%%\n9-1\n\n' > "$L/paint-ink-9-1/desc" ;;
+esac"#;
+    for (name, script) in [("helper", script), ("pacman", pacman)] {
+        let begin = format!("#!/bin/sh\nM='{}'\nL=\"$M/root/var/lib/pacman/local\"\n", machine.path("").display());
+        machine.write(&format!("real/{name}"), format!("{begin}{script}\n").as_bytes());
+    }
+    make_programs(&machine.path("real"), &machine.path("served"));
+    let [from, to, files] = ["from", "to", "files"].map(|name| machine.path(name));
+    assert!(Command::new("mkfifo").arg(&from).arg(&to).status().unwrap().success());
+    let place = helper::Place {
+        pacman: machine.path("served/pacman"),
+        database: machine.path("root/var/lib/pacman"),
+        kept: machine.path("kept"),
+        asker: None,
+    };
+    let (root, status) = (machine.path("root"), machine.path("status"));
+    std::thread::spawn(move || {
+        let mut says = File::options().write(true).open(from).unwrap();
+        let hears = File::open(to).unwrap();
+        let files = fs::read_to_string(files).unwrap();
+        let change = helper::Change::Files(files.lines().skip(1).map(Into::into).collect());
+        let mut unseen = Vec::new();
+        let result = helper::serve(change, &place, &nothing_there(&root), hears, &mut |line| {
+            if let Some(all) = line.strip_prefix(helper::ASKS_ABOUT) {
+                unseen = serde_json::from_str(all).unwrap();
+            }
+            writeln!(says, "{line}").unwrap();
+        });
+        fs::write(status, if matches!(result, Ok(true)) { "0" } else { "1" }).unwrap();
+        unseen
+    })
+}
+
+/// Whether the hook of the one package that was built is said to have been shown.
+fn is_shown(questions: &[Question]) -> bool {
+    let Some(Question::Built(built)) = questions.last() else { unreachable!("{questions:?}") };
+    let [package] = &built[..] else { unreachable!("{built:?}") };
+    let [hook] = &package.items[..] else { unreachable!("{package:?}") };
+    assert_eq!(hook.path, "/usr/share/libalpm/hooks/paint.hook");
+    hook.shown
+}
+
+#[test]
+fn what_the_helper_asks_about_was_shown_only_if_the_build_left_it_as_it_was() {
+    for (packs, is_same) in builds() {
+        let machine = Machine::new();
+        machine.write("packs", packs.as_bytes());
+        offers(&machine, "paint-ink", "", &[("PKGBUILD", "pkgname=paint-ink\n"), ("paint.hook", HOOK_FILE)]);
+        let served = serves_helper(&machine);
+        let environment = Environment { helper: machine.path("served/helper"), ..machine.environment() };
+        let store = Store::of(environment, Preferences::default());
+        block_on(store.load());
+        let told = finish(&store.install(&found(&store, "paint-ink", &aur("paint-ink"))), true);
+        assert_eq!((told.result, told.questions.len()), (Ok(()), 2));
+        assert_eq!(is_shown(&told.questions), is_same);
+        let unseen = served.join().unwrap();
+        assert_eq!((unseen.len(), unseen[0].items[0].shown), (1, is_same), "the gate finds the same");
+    }
+}
+
+/// [`REVIEW`] with the hook among the files that are shown, and with these packages that wait built.
+fn review_of(hook: &str, built: &[Unseen]) -> Vec<u8> {
+    let mut review: serde_json::Value = serde_json::from_str(REVIEW).unwrap();
+    let paint = &mut review["packages"][2];
+    let file = serde_json::json!({"path": "paint.hook", "text": hook, "was": null});
+    paint["files"].as_array_mut().unwrap().push(file);
+    let line = |it: &Unseen| {
+        let mut line = serde_json::to_value(it).unwrap();
+        line["approve"] = it.id().unwrap().into();
+        line
+    };
+    paint["built"] = built.iter().map(line).collect();
+    serde_json::to_vec(&review).unwrap()
+}
+
+/// What the gate asks about once paint-bin was built like this from the files that were shown.
+fn gate_asks(machine: &Machine, packs: &str) -> Unseen {
+    machine.write("build/PKGBUILD", b"two");
+    machine.write("build/paint.hook", HOOK_FILE.as_bytes());
+    let (folder, kept) = (machine.path("build"), machine.path("gate"));
+    let sh = |script: &str| {
+        let mut command = Command::new("sh");
+        command.args(["-euc", script]).current_dir(&folder).env("base", "paint-bin").env("PKGDEST", &folder);
+        assert!(command.status().unwrap().success(), "{script}");
+    };
+    sh(packs);
+    sh("mkdir -m 700 ../gate");
+    let shown = [("PKGBUILD", "two"), ("paint.hook", HOOK_FILE)].map(|(name, text)| (name.into(), text.into()));
+    let build = fspec_gate::Build { base: "paint-bin", names: &["paint-bin".to_owned()] };
+    let built = fspec_gate::Built { file: &folder.join("paint-bin-9-1-any.pkg.tar"), owner: None, build };
+    let answer = fspec_gate::check(&built, &shown.into(), &kept, &nothing_there(&machine.path("root")), None);
+    let fspec_gate::Answer::Ask(unseen) = answer.unwrap() else { unreachable!("a hook is asked about") };
+    unseen
+}
+
+#[test]
+fn what_fspec_asks_about_was_shown_only_if_the_build_left_it_as_it_was() {
+    for (packs, is_same) in builds() {
+        let machine = Machine::new();
+        let unseen = gate_asks(&machine, &packs);
+        assert_eq!(unseen.items[0].shown, is_same, "the gate finds the same");
+        machine.write("review", &review_of(HOOK_FILE, &[]));
+        machine.write("review-next", &review_of(HOOK_FILE, &[unseen]));
+        let fspec = machine.streams(vec![vec![lacks("built", HOOK)], vec![ended("succeeded", "applied")]]);
+        let (_, questions, result) = installs_paint(&machine, &[true, true]);
+        assert_eq!((result, is_shown(&questions)), (Ok(()), is_same));
+        fspec.join().unwrap();
+    }
+
+    // The scripts change while it is built. What counts is what was shown last.
+    let machine = Machine::new();
+    let unseen = gate_asks(&machine, PACKS);
+    machine.write("review", &review_of(HOOK_FILE, &[]));
+    machine.write("review-next", &review_of("another", &[unseen]));
+    let fspec = machine.streams(vec![vec![lacks("built", HOOK)], vec![ended("succeeded", "applied")]]);
+    let (_, questions, result) = installs_paint(&machine, &[true, true, true]);
+    assert_eq!((result, questions.len(), is_shown(&questions)), (Ok(()), 3, false));
+    fspec.join().unwrap();
 }
 
 #[test]
@@ -1592,7 +1738,7 @@ fn what_a_build_gives_the_rights_of_root_is_installed_after_a_yes_to_exactly_tha
     assert_eq!((&*tool.path, &*tool.mode, tool.size), ("/usr/bin/pa\\u{a}int", "4755", 40120));
     assert_eq!((&tool.text, &tool.link, &*tool.sha256, &*tool.why), (&None, &None, "c2", "runs as root"));
     assert_eq!((hook.files, tool.files), (None, None), "each is one file");
-    assert_eq!((hook.shown, tool.shown), (true, false));
+    assert_eq!((hook.shown, tool.shown), (false, false), "no script had it, whatever fspec says");
     assert_eq!(
         (&*folder.path, folder.files, folder.text.as_deref()),
         ("/etc/paint.d/", Some(42), Some("a\nb\nand 40 more\n"))
@@ -1892,6 +2038,103 @@ fn all_who_come_at_once_wait_for_one_answer_of_fspec() {
 }
 
 #[test]
+fn only_fspec_refusing_what_was_sent_makes_it_old() {
+    let machine = Machine::new();
+    let store = machine.store_with_spec();
+    block_on(store.load());
+    for (argument, program) in [("--paint", "fspec-helper"), ("--json", "fspec-helper"), ("--paint", "fspec")] {
+        let diagnostic = format!("error: unexpected argument '{argument}' found\n\nUsage: {program} [OPTIONS]\n");
+        machine.write("breaks-where", diagnostic.as_bytes());
+        let result = store.scope(&distro("btop"));
+        assert!(matches!(result, Err(Error::Spec(_))), "{diagnostic}: {result:?}");
+    }
+}
+
+#[test]
+fn help_has_the_option_only_under_its_whole_name() {
+    for line in ["--approve-built-extra <NAME>", "warning: missing --approve-built"] {
+        let machine = Machine::new();
+        machine.write("help-do", format!("echo --detach; echo '{line}' >&2").as_bytes());
+        let store = machine.store_with_spec();
+        assert_eq!(of_spec(&block_on(store.load())), [Error::OldFormalSpec], "{line}");
+    }
+}
+
+#[test]
+fn help_without_options_is_no_sign_of_age() {
+    let machine = Machine::new();
+    machine.write("help-do", b"exit 0");
+    let store = machine.store_with_spec();
+    let failed = of_spec(&block_on(store.load()));
+    assert!(matches!(&failed[..], [Error::Failed { said, .. }] if said.contains("inconclusive")), "{failed:?}");
+    assert_eq!(store.refusal(&distro("btop")).as_ref(), failed.first());
+    assert_eq!(asked_of_fspec(&machine), ["app install --help"]);
+    fs::remove_file(machine.path("help-do")).unwrap();
+    assert_eq!(of_spec(&block_on(store.load())), []);
+}
+
+#[test]
+fn fspec_replaced_while_it_answers_is_asked_again() {
+    let machine = Machine::new();
+    let replace = r#"cp "$M/programs/fspec" "$M/bin/next"
+mv "$M/bin/next" "$M/bin/fspec"
+echo --detach"#;
+    machine.write("help-do", format!("unlink \"$M/help-do\"\n{replace}").as_bytes());
+    let store = machine.store_with_spec();
+    assert_eq!(of_spec(&block_on(store.load())), []);
+    assert_eq!(asked_of_fspec(&machine), ["app install --help"; 2]);
+    assert_eq!(store.refusal(&distro("btop")), None);
+    assert!(asked_of_fspec(&machine).is_empty());
+}
+
+#[test]
+fn all_who_wait_get_the_same_failure() {
+    let machine = Machine::new();
+    machine.write("help-is-slow", b"");
+    machine.write("help-fails", b"");
+    let store = machine.store_with_spec();
+    std::thread::scope(|scope| {
+        let refusal = scope.spawn(|| store.refusal(&distro("btop")));
+        wait("install --help", || {
+            fs::read_to_string(machine.path("log")).unwrap().contains("install --help").then_some(())
+        });
+        let failed = of_spec(&block_on(store.load()));
+        assert_eq!(failed, [Error::Spec("no memory".into())]);
+        assert_eq!(refusal.join().unwrap().as_ref(), failed.first());
+    });
+    assert_eq!(asked_of_fspec(&machine), ["app install --help"]);
+}
+
+fn shown_is_what_was_in_the_scripts(questions: &[Question]) {
+    let [Question::Build(scripts), Question::Built(packages)] = questions else { panic!("{questions:?}") };
+    let hook = &packages[0].items[0];
+    let earlier: Vec<_> = scripts.iter().flat_map(|it| &it.files).map(|(_, text)| text).collect();
+    assert_eq!(hook.shown, earlier.contains(&hook.text.as_ref().unwrap()), "{earlier:?}, {hook:?}");
+}
+
+#[test]
+fn a_changed_hook_of_the_helper_was_not_shown() {
+    let machine = with_needs_of_paint();
+    machine.write("unseen", &serde_json::to_vec(&[unseen("paint-bin", "changed hook")]).unwrap());
+    let store = machine.store();
+    block_on(store.load());
+    let paint = found(&store, "paint", &aur("paint-bin"));
+    shown_is_what_was_in_the_scripts(&finish(&store.install(&paint), true).questions);
+}
+
+#[test]
+fn a_changed_hook_of_fspec_was_not_shown() {
+    let machine = Machine::new();
+    machine.write("review", REVIEW.as_bytes());
+    machine.write("review-next", &review_with_hook("one"));
+    let fspec = machine.streams(vec![vec![lacks("built", HOOK)], vec![ended("succeeded", "applied")]]);
+    let (_, questions, result) = installs_paint(&machine, &[true, true]);
+    fspec.join().unwrap();
+    assert_eq!(result, Ok(()));
+    shown_is_what_was_in_the_scripts(&questions);
+}
+
+#[test]
 fn what_a_program_of_fspec_says_of_its_arguments_does_not_make_fspec_old() {
     let own = |said: &str| format!("error: {said}\n\nUsage: fspec app [OPTIONS] <COMMAND>\n");
     for said in ["unrecognized subcommand 'managed'", "unexpected argument '--approve-built' found"] {
@@ -1925,7 +2168,13 @@ fn what_a_program_of_fspec_says_of_its_arguments_does_not_make_fspec_old() {
                 let result = of(verb, text);
                 assert!(matches!(result, Err(Error::Spec(_))), "{verb}, {text}: {result:?}");
             }
-            assert_eq!(of(verb, &own(said)), Err(Error::OldFormalSpec), "{verb}, {said}");
+            let result = of(verb, &own(said));
+            assert!(matches!(result, Err(Error::Spec(_))), "{verb}, {said}: {result:?}");
+            let rejected = own(&format!("unrecognized subcommand '{verb}'"));
+            assert_eq!(of(verb, &rejected), Err(Error::OldFormalSpec), "{verb}");
+            let option = if verb == "install" { "--detach" } else { "--json" };
+            let rejected = own(&format!("unexpected argument '{option}' found"));
+            assert_eq!(of(verb, &rejected), Err(Error::OldFormalSpec), "{verb}");
         }
 
         // An operation that was let go says it in what became of it.
