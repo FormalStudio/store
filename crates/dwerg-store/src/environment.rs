@@ -99,6 +99,8 @@ impl Environment {
     pub fn command(&self, name: &str) -> Result<Command, Error> {
         let mut command = Command::new(self.program(name)?);
         command.env("PATH", &self.path).env("HOME", &self.home).env("LC_ALL", "C.UTF-8").env_remove("LANGUAGE");
+        // What they say is read here, and CLICOLOR_FORCE has some of them colour it in a pipe too.
+        command.env("NO_COLOR", "1").env_remove("CLICOLOR_FORCE");
         command.stdin(Stdio::null());
         Ok(command)
     }
